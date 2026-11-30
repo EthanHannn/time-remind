@@ -1,0 +1,43 @@
+name: Sync release download tables
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional release tag (leave empty to refresh all releases)
+        required: false
+        type: string
+  push:
+    branches: [master]
+    paths:
+      - scripts/release-downloads-table.mjs
+      - .github/workflows/sync-release-tables.yml
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Refresh release download tables
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Update GitHub Release download tables
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          if [ -n "$TARGET_TAG" ]; then
+            node scripts/release-downloads-table.mjs --tag "$TARGET_TAG"
+          else
+            node scripts/release-downloads-table.mjs --all
+          fi

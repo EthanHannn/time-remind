@@ -370,3 +370,24 @@ jobs:
             | sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt
           test -s SHA256SUMS.txt
           gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
+
+  release-downloads:
+    name: Update release download table
+    needs: [build, macos-arm64-dmg, checksums]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Prepend download table to release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', github.event.inputs.version) || github.ref_name }}
+        run: node scripts/release-downloads-table.mjs --tag "$RELEASE_TAG" --ignore-missing

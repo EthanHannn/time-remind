@@ -57,3 +57,6 @@ jobs:
             | sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt
           test -s SHA256SUMS.txt
           gh release upload "$tag" SHA256SUMS.txt --clobber
+
+          cd "$GITHUB_WORKSPACE"
+          node scripts/release-downloads-table.mjs --tag "$tag"

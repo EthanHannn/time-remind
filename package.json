@@ -14,6 +14,7 @@
     "test": "vitest run",
     "site:data": "node scripts/site-releases.mjs",
     "site:preview": "python -m http.server 8000 --directory site",
+    "release:tables": "node scripts/release-downloads-table.mjs --all",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix"
   },
