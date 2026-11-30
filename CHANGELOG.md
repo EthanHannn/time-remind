@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.14 Beta - 2026-11-30
+
+### Added
+
+- Added an optional **Standing Desk** (`stand`) reminder preset designed for sit-stand desk users, with a matching soft-3D desk icon, dedicated semantic colors across all themes and palettes, and a collapsible standing countdown (`Start Standing` → `I'm seated`). It defaults to off so users without a standing desk are never interrupted unless they opt in.
+- Added **Scientific Mode** (`20m` eye care, `50m / 3m` rest, `60m` drink, `60m / 15m` stand) and **Focus Flow Mode** (`30m` eye care, `60m / 5m` rest, `75m` drink, `90m / 20m` stand) in Settings → Reminders, updating built-in reminder schedules while preserving history logs and custom reminders.
+- Added a **Restore Default Reminders** action with confirmation in Settings → Reminders that restores built-in reminders in-place for the active mode without deleting historical statistics, streaks, or user-created custom reminders.
+
+### Improved
+
+- Added automatic staggered startup/reset scheduling (`initial_delay_minutes`) for drink and standing reminders to prevent harmonic popup collisions (for example, 60-minute hydration colliding with 20-minute eye care).
+- Added cross-reminder anti-interruption coordination across both modes: completing a rest break (≥ 2 min) resets enabled eye-care timers and buffers nearby standing alerts by 15 minutes; completing a standing session (≥ 5 min) buffers nearby rest alerts by 10 minutes without resetting eye care.
+- Updated built-in rest reminder copy to be duration-neutral across all 19 languages and preserved legacy copy migration for existing installations.
+- Renamed the mecha companion group label and refined custom reminder popup header tags to display the application name cleanly.
+
+### Verified
+
+- 99 frontend tests and 77 Rust backend tests passed, along with `vue-tsc`, `vite build`, and ESLint checks.
+- Windows remains the verified release platform. macOS and Linux packages are community preview assets and still require real-device validation.
+
 ## 0.1.13 Beta - 2026-11-24
 
 ### Added
