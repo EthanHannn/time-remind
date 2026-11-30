@@ -8,10 +8,11 @@ import customStar from '../assets/icons/reminder/custom-star.png'
 import reminderDrink from '../assets/icons/reminder/reminder-drink.png'
 import reminderEyeCare from '../assets/icons/reminder/reminder-eye-care.png'
 import reminderRest from '../assets/icons/reminder/reminder-rest.png'
+import reminderStand from '../assets/icons/reminder/reminder-stand.png'
 import { messages } from '../i18n/messages'
 import { getMascotAsset } from './mascotStyles'
 
-export type ReminderTypeKey = 'drink' | 'rest' | 'eye_care' | 'custom'
+export type ReminderTypeKey = 'drink' | 'rest' | 'eye_care' | 'stand' | 'custom'
 export type CustomReminderIconKey = 'custom_star' | 'custom_bell' | 'custom_checklist' | 'custom_leaf'
 
 export const customReminderIconOptions: Array<{
@@ -56,7 +57,7 @@ const reminderVisualMap: Record<ReminderTypeKey, ReminderVisual> = {
     description: 'Keep a steady hydration rhythm.',
     shortMessage: 'Have some water and relax.',
     defaultName: 'Drink reminder',
-    defaultIntervalMinutes: 90,
+    defaultIntervalMinutes: 60,
     accent: '#2F9FD8',
     accentSoft: 'rgba(47, 159, 216, 0.18)',
     borderSoft: 'rgba(47, 159, 216, 0.26)',
@@ -69,12 +70,12 @@ const reminderVisualMap: Record<ReminderTypeKey, ReminderVisual> = {
     type: 'rest',
     label: 'Rest reminder',
     description: 'Stand up and stretch for a while.',
-    shortMessage: 'Stand up and move for two minutes.',
+    shortMessage: 'Stand up, stretch, and step away from the screen.',
     defaultName: 'Rest reminder',
-    defaultIntervalMinutes: 60,
-    defaultBreakDurationMinutes: 5,
+    defaultIntervalMinutes: 50,
+    defaultBreakDurationMinutes: 3,
     defaultBreakNotificationEnabled: true,
-    defaultActionDurationSeconds: 300,
+    defaultActionDurationSeconds: 180,
     accent: '#57C59A',
     accentSoft: 'rgba(87, 197, 154, 0.18)',
     borderSoft: 'rgba(87, 197, 154, 0.26)',
@@ -99,6 +100,22 @@ const reminderVisualMap: Record<ReminderTypeKey, ReminderVisual> = {
     mascotAsset: getMascotAsset('classic', 'eye_care'),
     statusAsset: getMascotAsset('classic', 'snooze'),
   },
+  stand: {
+    type: 'stand',
+    label: 'Standing desk',
+    description: 'Alternate sitting and standing for sit-stand desks.',
+    shortMessage: 'Raise your desk and switch to standing posture.',
+    defaultName: 'Standing desk',
+    defaultIntervalMinutes: 60,
+    defaultActionDurationSeconds: 900,
+    accent: '#E26F5B',
+    accentSoft: 'rgba(226, 111, 91, 0.18)',
+    borderSoft: 'rgba(226, 111, 91, 0.26)',
+    badgeBackground: 'linear-gradient(180deg, rgba(226, 111, 91, 0.18), rgba(226, 111, 91, 0.08))',
+    iconAsset: reminderStand,
+    mascotAsset: getMascotAsset('classic', 'rest'),
+    statusAsset: getMascotAsset('classic', 'snooze'),
+  },
   custom: {
     type: 'custom',
     label: 'Custom reminder',
@@ -119,6 +136,7 @@ export const reminderTypeOptions = [
   reminderVisualMap.drink,
   reminderVisualMap.rest,
   reminderVisualMap.eye_care,
+  reminderVisualMap.stand,
   reminderVisualMap.custom,
 ]
 
@@ -129,9 +147,10 @@ function getCustomReminderIconAsset(icon?: string): string {
 export function getReminderVisual(type: string, icon?: string, style: MascotStyle = 'classic'): ReminderVisual {
   const visual = reminderVisualMap[type as ReminderTypeKey] ?? reminderVisualMap.custom
   if (visual.type !== 'custom') {
+    const mascotKey = visual.type === 'stand' ? 'rest' : visual.type
     return {
       ...visual,
-      mascotAsset: getMascotAsset(style, visual.type),
+      mascotAsset: getMascotAsset(style, mascotKey),
       statusAsset: getMascotAsset(style, 'snooze'),
     }
   }
@@ -144,6 +163,16 @@ export function getReminderVisual(type: string, icon?: string, style: MascotStyl
 
 export function getLocalizedReminderVisual(type: string, language: Language, icon?: string, style: MascotStyle = 'classic'): ReminderVisual {
   const visual = getReminderVisual(type, icon, style)
+  if (visual.type === 'stand') {
+    const presets = messages[language].presets
+    return {
+      ...visual,
+      label: presets.standLabel,
+      description: presets.standDescription,
+      shortMessage: presets.standShortMessage,
+      defaultName: presets.standDefaultName,
+    }
+  }
   const localizedMap = messages[language].reminderTypes
   const localized = visual.type === 'eye_care'
     ? localizedMap.eyeCare

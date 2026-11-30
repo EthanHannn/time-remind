@@ -26,6 +26,12 @@ fn copy(id: &str, kind: &str, language: &str) -> Option<[&'static str; 4]> {
             t.eye_action_title,
             t.eye_action_message,
         ]),
+        ("default-stand", "stand") => Some([
+            t.stand_name,
+            t.stand_message,
+            t.stand_action_title,
+            t.stand_action_message,
+        ]),
         _ => None,
     }
 }
@@ -40,7 +46,7 @@ fn values(reminder: &Reminder) -> [&str; 4] {
 }
 
 fn legacy_copy(reminder: &Reminder, field: &str, value: &str) -> bool {
-    // These strings were written by older action-field migrations.
+    // These strings were written by older migrations or previous built-in copy versions.
     matches!(
         (
             reminder.id.as_str(),
@@ -55,6 +61,50 @@ fn legacy_copy(reminder: &Reminder, field: &str, value: &str) -> bool {
                 "eye_care",
                 "action_message",
                 "看向远处，让眼睛放松一下。"
+            )
+            | (
+                "default-rest",
+                "rest",
+                "message",
+                "起来活动两分钟。"
+                    | "起來活動兩分鐘。"
+                    | "立って2分ほど動きましょう。"
+                    | "일어나서 2분 정도 움직이세요."
+                    | "Levez-vous et bougez deux minutes."
+                    | "Stehen Sie auf und bewegen Sie sich zwei Minuten."
+                    | "Đứng dậy vận động hai phút."
+                    | "ลุกขึ้นขยับร่างกายสองนาที"
+                    | "Bangun dan bergerak selama dua minit."
+                    | "ក្រោកឡើង ហើយធ្វើចលនាពីរនាទី។"
+                    | "Levántate y muévete durante dos minutos."
+                    | "Levante-se e mova-se por dois minutos."
+                    | "Berdiri dan bergerak selama dua menit."
+                    | "Alzati e muoviti per due minuti."
+                    | "Встаньте и двигайтесь в течение двух минут."
+                    | "Ayağa kalkın ve iki dakika boyunca hareket edin."
+                    | "قف وتحرك لمدة دقيقتين."
+                    | "उठें और दो मिनट टहलें।"
+                    | "Stand up and move for two minutes."
+                    | "起来活动三分钟。"
+                    | "起來活動三分鐘。"
+                    | "立って3分ほど動きましょう。"
+                    | "일어나서 3분 정도 움직이세요。"
+                    | "일어나서 3분 정도 움직이세요."
+                    | "Levez-vous et bougez trois minutes."
+                    | "Stehen Sie auf und bewegen Sie sich drei Minuten."
+                    | "Đứng dậy vận động ba phút."
+                    | "ลุกขึ้นขยับร่างกายสามนาที"
+                    | "Bangun dan bergerak selama tiga minit."
+                    | "ក្រោកឡើង ហើយធ្វើចលនាបីនាទី។"
+                    | "Levántate y muévete durante tres minutos."
+                    | "Levante-se e mova-se por três minutos."
+                    | "Berdiri dan bergerak selama tiga menit."
+                    | "Alzati e muoviti per tre minuti."
+                    | "Встаньте и двигайтесь в течение трёх минут."
+                    | "Ayağa kalkın ve üç dakika boyunca hareket edin."
+                    | "قف وتحرك لمدة ثلاث دقائق."
+                    | "उठें और तीन मिनट टहलें।"
+                    | "Stand up and move for three minutes."
             )
     )
 }
@@ -126,7 +176,7 @@ pub fn ensure_language(conn: &Connection, fallback: &str) -> rusqlite::Result<St
 
 /// Caller owns the transaction. Only copy/metadata changes, never schedules or history.
 pub fn sync(conn: &Connection, language: &str) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare("SELECT id FROM reminders WHERE template_fields IS NULL OR id IN ('default-drink', 'default-rest', 'default-eye-care')")?;
+    let mut stmt = conn.prepare("SELECT id FROM reminders WHERE template_fields IS NULL OR id IN ('default-drink', 'default-rest', 'default-eye-care', 'default-stand')")?;
     let ids = stmt
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -250,6 +300,24 @@ mod tests {
         assert_eq!(after.name, reminder.name);
         assert_eq!(after.action_title, reminder.action_title);
         assert_eq!(after.template_fields, Some(vec![]));
+    }
+
+    #[test]
+    fn legacy_two_minute_rest_copy_migrates_to_updated_three_minute_template() {
+        let db = crate::db::Database::in_memory();
+        let mut conn = db.conn.lock().unwrap();
+        crate::initialize_default_reminders(&mut conn, "zh-CN").unwrap();
+        conn.execute(
+            "UPDATE reminders SET message = '起来活动两分钟。', template_fields = NULL WHERE id = 'default-rest'",
+            [],
+        )
+        .unwrap();
+        sync(&conn, "zh-CN").unwrap();
+        let reminder = crate::commands::get_reminder_by_id(&conn, "default-rest").unwrap();
+        assert_eq!(
+            reminder.message,
+            crate::reminder_template_text("zh-CN").rest_message
+        );
     }
 
     #[test]

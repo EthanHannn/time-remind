@@ -44,7 +44,7 @@
     "rest": {
       "label": "Promemoria di riposo",
       "description": "Alzati e fai stretching per un momento.",
-      "shortMessage": "Alzati e muoviti per due minuti.",
+      "shortMessage": "Alzati e muoviti per tre minuti.",
       "defaultName": "Promemoria di riposo"
     },
     "eyeCare": {
@@ -63,7 +63,7 @@
   },
   "form": {
     "title": "Aggiungi promemoria",
-    "subtitle": "Valori predefiniti: acqua ogni 90 min; pausa di 5 min ogni 60 min; riposo degli occhi per 20 s.",
+    "subtitle": "Valori predefiniti: acqua ogni 60 min; pausa di 3 min ogni 50 min; riposo degli occhi per 20 s ogni 20 min.",
     "type": "Tipo",
     "customIcon": "Icona",
     "customIconStar": "Icona stella",

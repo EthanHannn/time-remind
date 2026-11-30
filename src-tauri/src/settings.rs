@@ -42,6 +42,7 @@ pub fn validate(key: &str, value: &str) -> Result<(), String> {
         "notification_appearance" => {
             matches!(value, "soft" | "classic" | "minimal" | "illustrated")
         }
+        "reminder_mode" => matches!(value, "scientific" | "focus"),
         "language" => matches!(
             value,
             "zh-CN"

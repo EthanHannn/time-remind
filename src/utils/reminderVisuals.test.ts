@@ -7,6 +7,7 @@ describe('reminderVisuals', () => {
       'drink',
       'rest',
       'eye_care',
+      'stand',
       'custom',
     ])
   })
@@ -23,13 +24,29 @@ describe('reminderVisuals', () => {
     expect(leafIcon).not.toBe(starIcon)
   })
 
+  it('keeps drink reminder defaults aligned with hourly hydration rhythm', () => {
+    const drink = getReminderVisual('drink')
+
+    expect(drink.defaultIntervalMinutes).toBe(60)
+  })
+
   it('keeps rest reminder defaults aligned with break countdown flow', () => {
     const rest = getReminderVisual('rest')
 
-    expect(rest.defaultIntervalMinutes).toBe(60)
-    expect(rest.defaultBreakDurationMinutes).toBe(5)
+    expect(rest.defaultIntervalMinutes).toBe(50)
+    expect(rest.defaultBreakDurationMinutes).toBe(3)
     expect(rest.defaultBreakNotificationEnabled).toBe(true)
-    expect(rest.defaultActionDurationSeconds).toBe(300)
+    expect(rest.defaultActionDurationSeconds).toBe(180)
+    expect(rest.shortMessage).toBe('Stand up, stretch, and step away from the screen.')
+  })
+
+  it('provides standing desk preset defaults with 15 minute countdown', () => {
+    const stand = getReminderVisual('stand')
+
+    expect(stand.defaultIntervalMinutes).toBe(60)
+    expect(stand.defaultActionDurationSeconds).toBe(900)
+    expect(stand.iconAsset).toBeTruthy()
+    expect(stand.mascotAsset).toBeTruthy()
   })
 
   it('keeps eye care reminder defaults aligned with 20-20-20 flow', () => {

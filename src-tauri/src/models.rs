@@ -8,6 +8,7 @@ pub enum ReminderType {
     Drink,
     Rest,
     EyeCare,
+    Stand,
     Custom,
 }
 
@@ -18,6 +19,7 @@ impl ReminderType {
             Self::Drink => "drink",
             Self::Rest => "rest",
             Self::EyeCare => "eye_care",
+            Self::Stand => "stand",
             Self::Custom => "custom",
         }
     }
@@ -27,6 +29,7 @@ impl ReminderType {
             "drink" => Self::Drink,
             "rest" => Self::Rest,
             "eye_care" => Self::EyeCare,
+            "stand" => Self::Stand,
             _ => Self::Custom,
         }
     }

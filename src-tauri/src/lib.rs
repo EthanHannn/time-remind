@@ -55,17 +55,123 @@ const TRAY_ID: &str = "main-tray";
 const AUTO_START_KEY: &str = "auto_start";
 const LAST_BOOT_MARKER_KEY: &str = "last_boot_marker";
 
-struct ReminderTemplateText {
-    drink_name: &'static str,
-    drink_message: &'static str,
-    rest_name: &'static str,
-    rest_message: &'static str,
-    rest_action_title: &'static str,
-    rest_action_message: &'static str,
-    eye_name: &'static str,
-    eye_message: &'static str,
-    eye_action_title: &'static str,
-    eye_action_message: &'static str,
+pub(crate) struct ReminderTemplateText {
+    pub drink_name: &'static str,
+    pub drink_message: &'static str,
+    pub rest_name: &'static str,
+    pub rest_message: &'static str,
+    pub rest_action_title: &'static str,
+    pub rest_action_message: &'static str,
+    pub eye_name: &'static str,
+    pub eye_message: &'static str,
+    pub eye_action_title: &'static str,
+    pub eye_action_message: &'static str,
+    pub stand_name: &'static str,
+    pub stand_message: &'static str,
+    pub stand_action_title: &'static str,
+    pub stand_action_message: &'static str,
+}
+
+pub(crate) struct DefaultReminderSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub reminder_type: &'static str,
+    pub icon: &'static str,
+    pub message: &'static str,
+    pub interval_minutes: i64,
+    pub break_duration_minutes: i64,
+    pub break_notification_enabled: bool,
+    pub action_enabled: bool,
+    pub action_title: &'static str,
+    pub action_message: &'static str,
+    pub action_duration_seconds: i64,
+    pub action_completion_mode: &'static str,
+    pub default_enabled: bool,
+}
+
+pub(crate) fn normalize_reminder_mode(mode: &str) -> &'static str {
+    match mode {
+        "focus" => "focus",
+        _ => "scientific",
+    }
+}
+
+pub(crate) fn default_reminder_specs(mode: &str, language: &str) -> Vec<DefaultReminderSpec> {
+    let text = reminder_template_text(language);
+    let is_focus = normalize_reminder_mode(mode) == "focus";
+    let drink_interval = if is_focus { 75 } else { 60 };
+    let rest_interval = if is_focus { 60 } else { 50 };
+    let rest_break_minutes = if is_focus { 5 } else { 3 };
+    let eye_interval = if is_focus { 30 } else { 20 };
+    let stand_interval = if is_focus { 90 } else { 60 };
+    let stand_duration_seconds = if is_focus { 1200 } else { 900 };
+
+    vec![
+        DefaultReminderSpec {
+            id: "default-drink",
+            name: text.drink_name,
+            reminder_type: "drink",
+            icon: "drink",
+            message: text.drink_message,
+            interval_minutes: drink_interval,
+            break_duration_minutes: 0,
+            break_notification_enabled: false,
+            action_enabled: false,
+            action_title: "",
+            action_message: "",
+            action_duration_seconds: 0,
+            action_completion_mode: "auto",
+            default_enabled: true,
+        },
+        DefaultReminderSpec {
+            id: "default-rest",
+            name: text.rest_name,
+            reminder_type: "rest",
+            icon: "rest",
+            message: text.rest_message,
+            interval_minutes: rest_interval,
+            break_duration_minutes: rest_break_minutes,
+            break_notification_enabled: true,
+            action_enabled: true,
+            action_title: text.rest_action_title,
+            action_message: text.rest_action_message,
+            action_duration_seconds: rest_break_minutes * 60,
+            action_completion_mode: "auto",
+            default_enabled: true,
+        },
+        DefaultReminderSpec {
+            id: "default-eye-care",
+            name: text.eye_name,
+            reminder_type: "eye_care",
+            icon: "eye_care",
+            message: text.eye_message,
+            interval_minutes: eye_interval,
+            break_duration_minutes: 0,
+            break_notification_enabled: false,
+            action_enabled: true,
+            action_title: text.eye_action_title,
+            action_message: text.eye_action_message,
+            action_duration_seconds: 20,
+            action_completion_mode: "auto",
+            default_enabled: true,
+        },
+        DefaultReminderSpec {
+            id: "default-stand",
+            name: text.stand_name,
+            reminder_type: "stand",
+            icon: "stand",
+            message: text.stand_message,
+            interval_minutes: stand_interval,
+            break_duration_minutes: 0,
+            break_notification_enabled: false,
+            action_enabled: true,
+            action_title: text.stand_action_title,
+            action_message: text.stand_action_message,
+            action_duration_seconds: stand_duration_seconds,
+            action_completion_mode: "auto",
+            default_enabled: false,
+        },
+    ]
 }
 
 struct TrayMenuText {
@@ -389,181 +495,237 @@ fn default_template_language(app: &AppHandle) -> &'static str {
         .unwrap_or("en-US")
 }
 
-fn reminder_template_text(language: &str) -> ReminderTemplateText {
+pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
     match language {
         "zh-CN" => ReminderTemplateText {
             drink_name: "喝水提醒",
             drink_message: "喝点水，放松一下。",
             rest_name: "休息提醒",
-            rest_message: "起来活动两分钟。",
+            rest_message: "起来活动舒展一下，离开屏幕放松片刻。",
             rest_action_title: "开始休息",
             rest_action_message: "倒计时结束后再进入下一轮。",
             eye_name: "护眼提醒",
             eye_message: "看向远处 20 秒，让眼睛放松一下。",
             eye_action_title: "护眼提醒",
             eye_action_message: "看向远处 20 秒，让眼睛放松一下。",
+            stand_name: "站立办公",
+            stand_message: "升起桌面，切换为站立办公，避免久坐。",
+            stand_action_title: "开始站立",
+            stand_action_message: "站立倒计时结束后提醒你坐回。",
         },
         "zh-TW" => ReminderTemplateText {
             drink_name: "喝水提醒",
             drink_message: "喝點水，放鬆一下。",
             rest_name: "休息提醒",
-            rest_message: "起來活動兩分鐘。",
+            rest_message: "起來活動舒展一下，離開螢幕放鬆片刻。",
             rest_action_title: "開始休息",
             rest_action_message: "倒數結束後再進入下一輪。",
             eye_name: "護眼提醒",
             eye_message: "看向遠處 20 秒，讓眼睛放鬆一下。",
             eye_action_title: "護眼提醒",
             eye_action_message: "看向遠處 20 秒，讓眼睛放鬆一下。",
+            stand_name: "站立辦公",
+            stand_message: "升起桌面，切換為站立辦公，避免久坐。",
+            stand_action_title: "開始站立",
+            stand_action_message: "站立倒數結束後提醒你坐回。",
         },
         "ja-JP" => ReminderTemplateText {
             drink_name: "水分補給リマインダー",
             drink_message: "水を飲んで少し休みましょう。",
             rest_name: "休憩リマインダー",
-            rest_message: "立って2分ほど動きましょう。",
+            rest_message: "立ち上がって体を伸ばし、画面から少し離れましょう。",
             rest_action_title: "休憩開始",
             rest_action_message: "カウントダウン後に次のラウンドへ進みます。",
             eye_name: "目の休憩リマインダー",
             eye_message: "20秒間遠くを見て目を休めましょう。",
             eye_action_title: "目の休憩リマインダー",
             eye_action_message: "20秒間遠くを見て目を休めましょう。",
+            stand_name: "スタンディング作業",
+            stand_message: "デスクを上げて立ち姿勢で作業し、座りすぎを防ぎましょう。",
+            stand_action_title: "立ち作業を開始",
+            stand_action_message: "カウントダウン後に座るタイミングをお知らせします。",
         },
         "ko-KR" => ReminderTemplateText {
             drink_name: "물 마시기 알림",
             drink_message: "물을 마시고 잠시 쉬세요.",
             rest_name: "휴식 알림",
-            rest_message: "일어나서 2분 정도 움직이세요.",
+            rest_message: "일어나 몸을 풀고 화면에서 잠시 눈을 떼세요.",
             rest_action_title: "휴식 시작",
             rest_action_message: "카운트다운 후 다음 라운드로 이동합니다.",
             eye_name: "눈 휴식 알림",
             eye_message: "20초 동안 멀리 바라보며 눈을 쉬게 해 주세요.",
             eye_action_title: "눈 휴식 알림",
             eye_action_message: "20초 동안 멀리 바라보며 눈을 쉬게 해 주세요.",
+            stand_name: "스탠딩 업무",
+            stand_message: "책상을 올려 서서 작업하며 오래 앉아 있는 시간을 줄이세요.",
+            stand_action_title: "서서 일하기",
+            stand_action_message: "카운트다운이 끝나면 다시 앉을 시간을 알려 드립니다.",
         },
         "fr-FR" => ReminderTemplateText {
             drink_name: "Rappel hydratation",
             drink_message: "Buvez un peu d’eau et détendez-vous.",
             rest_name: "Rappel de pause",
-            rest_message: "Levez-vous et bougez deux minutes.",
+            rest_message: "Levez-vous, étirez-vous et éloignez-vous de l’écran un instant.",
             rest_action_title: "Commencer la pause",
             rest_action_message: "Le prochain cycle commence après le compte à rebours.",
             eye_name: "Rappel pour les yeux",
             eye_message: "Regardez au loin pour reposer vos yeux.",
             eye_action_title: "Rappel pour les yeux",
             eye_action_message: "Regardez au loin pour reposer vos yeux.",
+            stand_name: "Travail debout",
+            stand_message: "Relevez votre bureau pour travailler debout et éviter de rester assis.",
+            stand_action_title: "Passer debout",
+            stand_action_message: "Un rappel vous indiquera quand vous rasseoir après le compte à rebours.",
         },
         "de-DE" => ReminderTemplateText {
             drink_name: "Trinkerinnerung",
             drink_message: "Trinken Sie etwas Wasser und entspannen Sie sich.",
             rest_name: "Pausenerinnerung",
-            rest_message: "Stehen Sie auf und bewegen Sie sich zwei Minuten.",
+            rest_message: "Stehen Sie auf, dehnen Sie sich und treten Sie kurz vom Bildschirm zurück.",
             rest_action_title: "Pause starten",
             rest_action_message: "Die nächste Runde beginnt nach dem Countdown.",
             eye_name: "Augenpause",
             eye_message: "Lassen Sie Ihre Augen in die Ferne schauen.",
             eye_action_title: "Augenpause",
             eye_action_message: "Lassen Sie Ihre Augen in die Ferne schauen.",
+            stand_name: "Steharbeit",
+            stand_message: "Fahren Sie den Schreibtisch hoch und arbeiten Sie eine Weile im Stehen.",
+            stand_action_title: "Jetzt stehen",
+            stand_action_message: "Nach dem Countdown können Sie sich wieder hinsetzen.",
         },
         "vi-VN" => ReminderTemplateText {
             drink_name: "Nhắc uống nước",
             drink_message: "Uống chút nước và thư giãn.",
             rest_name: "Nhắc nghỉ ngơi",
-            rest_message: "Đứng dậy vận động hai phút.",
+            rest_message: "Đứng dậy vươn vai và rời màn hình một lát.",
             rest_action_title: "Bắt đầu nghỉ",
             rest_action_message: "Vòng tiếp theo bắt đầu sau đếm ngược.",
             eye_name: "Nhắc nghỉ mắt",
             eye_message: "Hãy để mắt nhìn xa một chút.",
             eye_action_title: "Nhắc nghỉ mắt",
             eye_action_message: "Hãy để mắt nhìn xa một chút.",
+            stand_name: "Làm việc đứng",
+            stand_message: "Nâng bàn lên và đứng làm việc để tránh ngồi lâu.",
+            stand_action_title: "Bắt đầu đứng",
+            stand_action_message: "Bạn sẽ được nhắc ngồi lại sau khi hết đếm ngược.",
         },
         "th-TH" => ReminderTemplateText {
             drink_name: "เตือนดื่มน้ำ",
             drink_message: "ดื่มน้ำสักหน่อยและผ่อนคลาย",
             rest_name: "เตือนพัก",
-            rest_message: "ลุกขึ้นขยับร่างกายสองนาที",
+            rest_message: "ลุกขึ้นยืดเส้นยืดสายและพักจากหน้าจอสักครู่",
             rest_action_title: "เริ่มพัก",
             rest_action_message: "รอบถัดไปจะเริ่มหลังนับถอยหลัง",
             eye_name: "เตือนพักสายตา",
             eye_message: "พักสายตาด้วยการมองไกล",
             eye_action_title: "เตือนพักสายตา",
             eye_action_message: "พักสายตาด้วยการมองไกล",
+            stand_name: "ยืนทำงาน",
+            stand_message: "ปรับโต๊ะขึ้นแล้วยืนทำงานเพื่อลดการนั่งนาน",
+            stand_action_title: "เริ่มยืน",
+            stand_action_message: "เมื่อครบเวลานับถอยหลังสามารถกลับมานั่งได้",
         },
         "ms-MY" => ReminderTemplateText {
             drink_name: "Peringatan minum",
             drink_message: "Minum sedikit air dan berehat.",
             rest_name: "Peringatan rehat",
-            rest_message: "Bangun dan bergerak selama dua minit.",
+            rest_message: "Bangun, regangkan badan dan jauhi skrin seketika.",
             rest_action_title: "Mula Rehat",
             rest_action_message: "Pusingan seterusnya bermula selepas kiraan.",
             eye_name: "Peringatan mata",
             eye_message: "Biarkan mata memandang jauh.",
             eye_action_title: "Peringatan mata",
             eye_action_message: "Biarkan mata memandang jauh.",
+            stand_name: "Kerja berdiri",
+            stand_message: "Naikkan meja dan bekerja sambil berdiri untuk elakkan duduk terlalu lama.",
+            stand_action_title: "Mula berdiri",
+            stand_action_message: "Anda akan diingatkan untuk duduk semula selepas kiraan tamat.",
         },
         "km-KH" => ReminderTemplateText {
             drink_name: "រំលឹកផឹកទឹក",
             drink_message: "ផឹកទឹកបន្តិច ហើយសម្រាក។",
             rest_name: "រំលឹកសម្រាក",
-            rest_message: "ក្រោកឡើង ហើយធ្វើចលនាពីរនាទី។",
+            rest_message: "ក្រោកឡើង លាតសន្ធឹងខ្លួន ហើយសម្រាកពីអេក្រង់មួយភ្លែត។",
             rest_action_title: "ចាប់ផ្តើមសម្រាក",
             rest_action_message: "វគ្គបន្ទាប់ចាប់ផ្តើមបន្ទាប់ពីរាប់ថយក្រោយ។",
             eye_name: "រំលឹកសម្រាកភ្នែក",
             eye_message: "ឱ្យភ្នែកមើលទៅឆ្ងាយបន្តិច។",
             eye_action_title: "រំលឹកសម្រាកភ្នែក",
             eye_action_message: "ឱ្យភ្នែកមើលទៅឆ្ងាយបន្តិច។",
+            stand_name: "ឈរធ្វើការ",
+            stand_message: "លើកតុឡើង ហើយឈរធ្វើការដើម្បីជៀសវាងការអង្គុយយូរ។",
+            stand_action_title: "ចាប់ផ្តើមឈរ",
+            stand_action_message: "អ្នកអាចអង្គុយវិញបន្ទាប់ពីការរាប់ថយក្រោយបញ្ចប់។",
         },
         "es-ES" => ReminderTemplateText {
             drink_name: "Recordatorio de agua",
             drink_message: "Toma un poco de agua y relájate.",
             rest_name: "Recordatorio de descanso",
-            rest_message: "Levántate y muévete durante dos minutos.",
+            rest_message: "Levántate, estírate y aléjate un momento de la pantalla.",
             rest_action_title: "Iniciar descanso",
             rest_action_message: "El siguiente ciclo comienza al terminar la cuenta atrás.",
             eye_name: "Descanso visual",
             eye_message: "Mira a unos 6 metros de distancia durante 20 segundos.",
             eye_action_title: "Descanso visual",
             eye_action_message: "Mira a unos 6 metros de distancia durante 20 segundos.",
+            stand_name: "Trabajar de pie",
+            stand_message: "Sube el escritorio y trabaja de pie para evitar estar sentado demasiado tiempo.",
+            stand_action_title: "Empezar de pie",
+            stand_action_message: "Te avisaremos para volver a sentarte al terminar la cuenta atrás.",
         },
         "pt-BR" => ReminderTemplateText {
             drink_name: "Lembrete de água",
             drink_message: "Tome um pouco de água e relaxe.",
             rest_name: "Lembrete de descanso",
-            rest_message: "Levante-se e mova-se por dois minutos.",
+            rest_message: "Levante-se, alongue-se e afaste-se da tela por um momento.",
             rest_action_title: "Iniciar descanso",
             rest_action_message: "O próximo ciclo começa após a contagem regressiva.",
             eye_name: "Descanso visual",
             eye_message: "Olhe a 6 metros de distância por 20 segundos.",
             eye_action_title: "Descanso visual",
             eye_action_message: "Olhe a 6 metros de distância por 20 segundos.",
+            stand_name: "Trabalhar em pé",
+            stand_message: "Eleve a mesa e trabalhe em pé para evitar ficar sentado por muito tempo.",
+            stand_action_title: "Ficar em pé",
+            stand_action_message: "Você pode se sentar novamente quando a contagem regressiva terminar.",
         },
         "id-ID" => ReminderTemplateText {
             drink_name: "Pengingat minum air",
             drink_message: "Minumlah air dan bersantai.",
             rest_name: "Pengingat istirahat",
-            rest_message: "Berdiri dan bergerak selama dua menit.",
+            rest_message: "Berdiri, regangkan tubuh, dan menjauhlah sejenak dari layar.",
             rest_action_title: "Mulai Istirahat",
             rest_action_message: "Siklus berikutnya dimulai setelah hitung mundur selesai.",
             eye_name: "Pengingat perawatan mata",
             eye_message: "Lihat objek sejauh sekitar 6 meter selama 20 detik.",
             eye_action_title: "Pengingat perawatan mata",
             eye_action_message: "Lihat objek sejauh sekitar 6 meter selama 20 detik.",
+            stand_name: "Bekerja berdiri",
+            stand_message: "Naikkan meja dan bekerja sambil berdiri agar tidak terlalu lama duduk.",
+            stand_action_title: "Mulai berdiri",
+            stand_action_message: "Anda akan diingatkan untuk duduk kembali setelah hitung mundur selesai.",
         },
         "it-IT" => ReminderTemplateText {
             drink_name: "Promemoria per bere",
             drink_message: "Bevi un po' d'acqua e rilassati.",
             rest_name: "Promemoria di riposo",
-            rest_message: "Alzati e muoviti per due minuti.",
+            rest_message: "Alzati, fai stretching e allontanati dallo schermo per un momento.",
             rest_action_title: "Inizia il riposo",
             rest_action_message: "Il ciclo successivo inizia al termine del conto alla rovescia.",
             eye_name: "Promemoria per la cura degli occhi",
             eye_message: "Guarda a circa 6 metri di distanza per 20 secondi.",
             eye_action_title: "Promemoria per la cura degli occhi",
             eye_action_message: "Guarda a circa 6 metri di distanza per 20 secondi.",
+            stand_name: "Lavoro in piedi",
+            stand_message: "Alza la scrivania e lavora in piedi per evitare di restare seduto a lungo.",
+            stand_action_title: "Alzati ora",
+            stand_action_message: "Potrai sederti di nuovo al termine del conto alla rovescia.",
         },
         "ru-RU" => ReminderTemplateText {
             drink_name: "Напоминание пить воду",
             drink_message: "Выпейте воды и расслабьтесь.",
             rest_name: "Напоминание об отдыхе",
-            rest_message: "Встаньте и двигайтесь в течение двух минут.",
+            rest_message: "Встаньте, разомнитесь и ненадолго отойдите от экрана.",
             rest_action_title: "Начать отдых",
             rest_action_message: "Следующий цикл начнётся после обратного отсчёта.",
             eye_name: "Отдых для глаз",
@@ -571,54 +733,74 @@ fn reminder_template_text(language: &str) -> ReminderTemplateText {
             eye_action_title: "Отдых для глаз",
             eye_action_message:
                 "Смотрите на объект примерно в 6 метрах от вас в течение 20 секунд.",
+            stand_name: "Работа стоя",
+            stand_message: "Поднимите стол и поработайте стоя, чтобы не засиживаться.",
+            stand_action_title: "Встать за стол",
+            stand_action_message: "После окончания отсчёта можно снова сесть.",
         },
         "tr-TR" => ReminderTemplateText {
             drink_name: "Su içme hatırlatıcısı",
             drink_message: "Biraz su iç ve rahatla.",
             rest_name: "Dinlenme hatırlatıcısı",
-            rest_message: "Ayağa kalkın ve iki dakika boyunca hareket edin.",
+            rest_message: "Ayağa kalkın, esneyin ve ekrandan kısa bir süre uzaklaşın.",
             rest_action_title: "Dinlenmeye Başla",
             rest_action_message: "Geri sayım bitince sonraki döngü başlar.",
             eye_name: "Göz bakımı hatırlatıcısı",
             eye_message: "20 saniye boyunca yaklaşık 6 metre uzağa bakın.",
             eye_action_title: "Göz bakımı hatırlatıcısı",
             eye_action_message: "20 saniye boyunca yaklaşık 6 metre uzağa bakın.",
+            stand_name: "Ayakta çalışma",
+            stand_message: "Masayı yükseltin ve uzun süre oturmamak için ayakta çalışın.",
+            stand_action_title: "Ayakta Başla",
+            stand_action_message: "Geri sayım bitince tekrar oturabilirsiniz.",
         },
         "ar" => ReminderTemplateText {
             drink_name: "تذكير بشرب الماء",
             drink_message: "تناول بعض الماء واسترخي.",
             rest_name: "تذكير بالراحة",
-            rest_message: "قف وتحرك لمدة دقيقتين.",
+            rest_message: "قف وتمدد وابتعد عن الشاشة للحظات.",
             rest_action_title: "ابدأ الراحة",
             rest_action_message: "تبدأ الدورة التالية بعد انتهاء العد التنازلي.",
             eye_name: "تذكير بإراحة العينين",
             eye_message: "انظر إلى شيء يبعد نحو 6 أمتار لمدة 20 ثانية.",
             eye_action_title: "تذكير بإراحة العينين",
             eye_action_message: "انظر إلى شيء يبعد نحو 6 أمتار لمدة 20 ثانية.",
+            stand_name: "العمل واقفًا",
+            stand_message: "ارفع مكتبك واعمل واقفًا لتجنب الجلوس الطويل.",
+            stand_action_title: "ابدأ الوقوف",
+            stand_action_message: "يمكنك الجلوس مجددًا بعد انتهاء العد التنازلي.",
         },
         "hi-IN" => ReminderTemplateText {
             drink_name: "पानी पीने का अनुस्मारक",
             drink_message: "थोड़ा पानी पियें और आराम करें।",
             rest_name: "आराम का अनुस्मारक",
-            rest_message: "उठें और दो मिनट टहलें।",
+            rest_message: "उठें, शरीर को स्ट्रेच करें और थोड़ी देर स्क्रीन से दूर रहें।",
             rest_action_title: "विश्राम प्रारंभ करें",
             rest_action_message: "उल्टी गिनती समाप्त होने पर अगला चक्र शुरू होगा।",
             eye_name: "नेत्र देखभाल अनुस्मारक",
             eye_message: "लगभग 6 मीटर दूर किसी चीज़ को 20 सेकंड तक देखें।",
             eye_action_title: "नेत्र देखभाल अनुस्मारक",
             eye_action_message: "लगभग 6 मीटर दूर किसी चीज़ को 20 सेकंड तक देखें।",
+            stand_name: "खड़े होकर काम करें",
+            stand_message: "लंबे समय तक बैठने से बचने के लिए डेस्क ऊपर करें और खड़े होकर काम करें।",
+            stand_action_title: "खड़े होना शुरू करें",
+            stand_action_message: "उल्टी गिनती समाप्त होने पर आप फिर से बैठ सकते हैं।",
         },
         _ => ReminderTemplateText {
             drink_name: "Drink reminder",
             drink_message: "Have some water and relax.",
             rest_name: "Rest reminder",
-            rest_message: "Stand up and move for two minutes.",
+            rest_message: "Stand up, stretch, and step away from the screen.",
             rest_action_title: "Start Rest",
             rest_action_message: "The next round starts after the countdown.",
             eye_name: "Eye care reminder",
             eye_message: "Look 20 feet away for 20 seconds.",
             eye_action_title: "Eye care reminder",
             eye_action_message: "Look 20 feet away for 20 seconds.",
+            stand_name: "Standing desk",
+            stand_message: "Raise your desk and switch to standing posture.",
+            stand_action_title: "Start Standing",
+            stand_action_message: "You'll be reminded to sit back down after the countdown.",
         },
     }
 }
@@ -684,6 +866,56 @@ fn insert_default_reminders(app: &AppHandle, db: &Database) {
     }
 }
 
+pub(crate) fn initial_delay_minutes(
+    id: &str,
+    reminder_type: &str,
+    interval_minutes: i64,
+    all_enabled: &[(&str, &str, i64)],
+) -> i64 {
+    let others: Vec<i64> = all_enabled
+        .iter()
+        .filter(|(other_id, _, other_interval)| *other_id != id && *other_interval > 0)
+        .map(|(_, _, other_interval)| *other_interval)
+        .collect();
+    if others.is_empty() {
+        return interval_minutes;
+    }
+    let aligns_with_other = others
+        .iter()
+        .any(|other| interval_minutes % other == 0 || other % interval_minutes == 0);
+    if !aligns_with_other {
+        return interval_minutes;
+    }
+
+    match reminder_type {
+        "drink" if interval_minutes >= 20 => {
+            let half = interval_minutes / 2;
+            if !others.iter().any(|other| half % other == 0) {
+                return half;
+            }
+            let quarter = (interval_minutes / 4).max(1);
+            if !others.iter().any(|other| quarter % other == 0) {
+                return quarter;
+            }
+            half
+        }
+        "stand" if interval_minutes >= 30 => {
+            for delta in [10, 5, 15] {
+                let candidate = interval_minutes - delta;
+                if candidate > 0 && !others.iter().any(|other| candidate % other == 0) {
+                    return candidate;
+                }
+            }
+            let half = interval_minutes / 2;
+            if !others.iter().any(|other| half % other == 0) {
+                return half;
+            }
+            interval_minutes
+        }
+        _ => interval_minutes,
+    }
+}
+
 fn initialize_default_reminders(
     conn: &mut rusqlite::Connection,
     language: &str,
@@ -700,79 +932,57 @@ fn initialize_default_reminders(
         return tx.commit();
     }
     let now = chrono::Utc::now();
-    let text = reminder_template_text(&language);
-    let defaults = vec![
-        (
-            "default-drink",
-            text.drink_name,
-            "drink",
-            "drink",
-            text.drink_message,
-            90i64,
-            0i64,
-            0i32,
-            0i32,
-            "",
-            "",
-            0i64,
-            "auto",
-        ),
-        (
-            "default-rest",
-            text.rest_name,
-            "rest",
-            "rest",
-            text.rest_message,
-            60i64,
-            5i64,
-            1i32,
-            1i32,
-            text.rest_action_title,
-            text.rest_action_message,
-            300i64,
-            "auto",
-        ),
-        (
-            "default-eye-care",
-            text.eye_name,
-            "eye_care",
-            "eye_care",
-            text.eye_message,
-            20i64,
-            0i64,
-            0i32,
-            1i32,
-            text.eye_action_title,
-            text.eye_action_message,
-            20i64,
-            "auto",
-        ),
-    ];
+    let mode = "scientific";
+    tx.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('reminder_mode', ?1)",
+        [mode],
+    )?;
+    let specs = default_reminder_specs(mode, &language);
+    let enabled_entries: Vec<(&str, &str, i64)> = specs
+        .iter()
+        .filter(|spec| spec.default_enabled)
+        .map(|spec| (spec.id, spec.reminder_type, spec.interval_minutes))
+        .collect();
+    let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
 
-    for (
-        id,
-        name,
-        rtype,
-        icon,
-        message,
-        interval,
-        break_duration,
-        break_notification_enabled,
-        action_enabled,
-        action_title,
-        action_message,
-        action_duration_seconds,
-        action_completion_mode,
-    ) in defaults
-    {
-        let next_trigger = (now + chrono::Duration::minutes(interval))
-            .format("%Y-%m-%dT%H:%M:%S")
-            .to_string();
-        let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+    for spec in specs {
+        let next_trigger = if spec.default_enabled {
+            let initial_delay = initial_delay_minutes(
+                spec.id,
+                spec.reminder_type,
+                spec.interval_minutes,
+                &enabled_entries,
+            );
+            Some(
+                (now + chrono::Duration::minutes(initial_delay))
+                    .format("%Y-%m-%dT%H:%M:%S")
+                    .to_string(),
+            )
+        } else {
+            None
+        };
 
         tx.execute(
-            "INSERT INTO reminders (id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16)",
-            (id, name, rtype, icon, message, interval, break_duration, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, next_trigger, now_str.clone(), now_str),
+            "INSERT INTO reminders (id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            rusqlite::params![
+                spec.id,
+                spec.name,
+                spec.reminder_type,
+                spec.icon,
+                spec.message,
+                spec.interval_minutes,
+                spec.break_duration_minutes,
+                i32::from(spec.break_notification_enabled),
+                i32::from(spec.action_enabled),
+                spec.action_title,
+                spec.action_message,
+                spec.action_duration_seconds,
+                spec.action_completion_mode,
+                i32::from(spec.default_enabled),
+                next_trigger,
+                &now_str,
+                &now_str,
+            ],
         )?;
     }
 
@@ -834,7 +1044,7 @@ fn reset_enabled_reminder_schedule(db: &Database) {
     let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
 
     let mut stmt = match conn.prepare(
-        "SELECT id, interval_minutes
+        "SELECT id, reminder_type, interval_minutes
          FROM reminders
          WHERE enabled = 1",
     ) {
@@ -842,20 +1052,27 @@ fn reset_enabled_reminder_schedule(db: &Database) {
         Err(_) => return,
     };
 
-    let reminders: Vec<(String, i64)> =
-        match stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) {
-            Ok(rows) => rows.filter_map(Result::ok).collect(),
-            Err(_) => return,
-        };
+    let reminders: Vec<(String, String, i64)> = match stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+    {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => return,
+    };
+    let schedule_entries: Vec<(&str, &str, i64)> = reminders
+        .iter()
+        .map(|(id, rtype, interval)| (id.as_str(), rtype.as_str(), *interval))
+        .collect();
 
-    for (id, interval_minutes) in reminders {
-        let new_next = (now + chrono::Duration::minutes(interval_minutes))
+    for (id, reminder_type, interval_minutes) in &reminders {
+        let initial_delay =
+            initial_delay_minutes(id, reminder_type, *interval_minutes, &schedule_entries);
+        let new_next = (now + chrono::Duration::minutes(initial_delay))
             .format("%Y-%m-%dT%H:%M:%S")
             .to_string();
 
         let _ = conn.execute(
             "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
-            (&new_next, &now_str, &id),
+            (&new_next, &now_str, id),
         );
     }
 }
@@ -1243,6 +1460,9 @@ pub fn run() {
             commands::toggle_all_reminders,
             commands::set_temp_dnd,
             commands::get_last_triggered,
+            commands::apply_reminder_mode,
+            commands::set_standing_reminder_enabled,
+            commands::reset_default_reminders,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1253,6 +1473,122 @@ mod tests {
     use super::should_use_xwayland_fallback;
     use super::{reconcile_schedule_for_boot, Database, LAST_BOOT_MARKER_KEY};
     use chrono::{Duration, NaiveDateTime, Utc};
+
+    #[test]
+    fn default_reminders_use_staggered_scientific_schedule() {
+        let db = Database::in_memory();
+        let mut conn = db.conn.lock().unwrap();
+        super::initialize_default_reminders(&mut conn, "zh-CN").unwrap();
+
+        let drink = crate::commands::get_reminder_by_id(&conn, "default-drink").unwrap();
+        let rest = crate::commands::get_reminder_by_id(&conn, "default-rest").unwrap();
+        let eye = crate::commands::get_reminder_by_id(&conn, "default-eye-care").unwrap();
+        let stand = crate::commands::get_reminder_by_id(&conn, "default-stand").unwrap();
+
+        assert_eq!(drink.interval_minutes, 60);
+        assert!(drink.enabled);
+        assert_eq!(rest.interval_minutes, 50);
+        assert_eq!(rest.break_duration_minutes, 3);
+        assert_eq!(rest.action_duration_seconds, 180);
+        assert_eq!(rest.message, "起来活动舒展一下，离开屏幕放松片刻。");
+        assert!(rest.enabled);
+        assert_eq!(eye.interval_minutes, 20);
+        assert_eq!(eye.action_duration_seconds, 20);
+        assert!(eye.enabled);
+        assert_eq!(stand.interval_minutes, 60);
+        assert_eq!(stand.action_duration_seconds, 900);
+        assert!(!stand.enabled);
+        assert!(stand.next_trigger.is_none());
+
+        let delay_minutes = |r: &crate::models::Reminder| {
+            let created = NaiveDateTime::parse_from_str(&r.created_at, "%Y-%m-%dT%H:%M:%S")
+                .unwrap()
+                .and_utc();
+            let next = NaiveDateTime::parse_from_str(
+                r.next_trigger.as_deref().unwrap(),
+                "%Y-%m-%dT%H:%M:%S",
+            )
+            .unwrap()
+            .and_utc();
+            (next - created).num_minutes()
+        };
+        assert_eq!(delay_minutes(&drink), 30);
+        assert_eq!(delay_minutes(&rest), 50);
+        assert_eq!(delay_minutes(&eye), 20);
+    }
+
+    #[test]
+    fn initial_delay_staggers_drink_only_when_aligned_with_other_reminders() {
+        assert_eq!(
+            super::initial_delay_minutes(
+                "default-drink",
+                "drink",
+                60,
+                &[
+                    ("default-drink", "drink", 60),
+                    ("default-rest", "rest", 50),
+                    ("default-eye-care", "eye_care", 20),
+                ]
+            ),
+            30
+        );
+        assert_eq!(
+            super::initial_delay_minutes("default-drink", "drink", 60, &[("default-drink", "drink", 60)]),
+            60
+        );
+        assert_eq!(
+            super::initial_delay_minutes(
+                "default-drink",
+                "drink",
+                60,
+                &[
+                    ("default-drink", "drink", 60),
+                    ("default-eye-care", "eye_care", 30),
+                ]
+            ),
+            15
+        );
+        assert_eq!(
+            super::initial_delay_minutes(
+                "default-drink",
+                "drink",
+                45,
+                &[
+                    ("default-drink", "drink", 45),
+                    ("default-eye-care", "eye_care", 20),
+                ]
+            ),
+            45
+        );
+        assert_eq!(
+            super::initial_delay_minutes(
+                "default-stand",
+                "stand",
+                60,
+                &[
+                    ("default-drink", "drink", 60),
+                    ("default-rest", "rest", 50),
+                    ("default-eye-care", "eye_care", 20),
+                    ("default-stand", "stand", 60),
+                ]
+            ),
+            55
+        );
+        assert_eq!(
+            super::initial_delay_minutes(
+                "default-stand",
+                "stand",
+                90,
+                &[
+                    ("default-drink", "drink", 75),
+                    ("default-rest", "rest", 60),
+                    ("default-eye-care", "eye_care", 30),
+                    ("default-stand", "stand", 90),
+                ]
+            ),
+            80
+        );
+    }
 
     #[test]
     fn defaults_are_initialized_once_and_never_rewrite_user_choices() {
@@ -1268,7 +1604,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(unchanged, 3);
+        assert_eq!(unchanged, 4);
         conn.execute("DELETE FROM reminders", []).unwrap();
         super::initialize_default_reminders(&mut conn, "zh-CN").unwrap();
         let count: i64 = conn

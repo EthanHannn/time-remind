@@ -40,7 +40,7 @@ pub fn preview_notification(
             | "mecha_nu"
     ) || !matches!(
         request.reminder_type.as_str(),
-        "drink" | "rest" | "eye_care" | "custom"
+        "drink" | "rest" | "eye_care" | "stand" | "custom"
     ) {
         return Err("Unknown preview style or reminder type".into());
     }

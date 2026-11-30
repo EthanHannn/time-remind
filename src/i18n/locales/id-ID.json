@@ -44,7 +44,7 @@
     "rest": {
       "label": "Pengingat istirahat",
       "description": "Berdiri dan lakukan peregangan sejenak.",
-      "shortMessage": "Berdiri dan bergerak selama dua menit.",
+      "shortMessage": "Berdiri dan bergerak selama tiga menit.",
       "defaultName": "Pengingat istirahat"
     },
     "eyeCare": {
@@ -63,7 +63,7 @@
   },
   "form": {
     "title": "Tambahkan Pengingat",
-    "subtitle": "Bawaan: minum setiap 90 menit; istirahat 5 menit setiap 60 menit; istirahat mata selama 20 detik.",
+    "subtitle": "Bawaan: minum setiap 60 menit; istirahat 3 menit setiap 50 menit; istirahat mata 20 detik setiap 20 menit.",
     "type": "Jenis",
     "customIcon": "Ikon",
     "customIconStar": "Ikon bintang",

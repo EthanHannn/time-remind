@@ -4,8 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use rusqlite::{params, Connection};
+use chrono::{DateTime, Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
@@ -523,8 +523,10 @@ fn normalize_break_settings(
     action_message: String,
     action_duration_seconds: i64,
 ) -> Result<(i64, bool, bool, String, String, i64, String), String> {
-    if !matches!(reminder_type, "rest" | "eye_care" | "drink" | "custom")
-        || action_title.len() > 1024
+    if !matches!(
+        reminder_type,
+        "rest" | "eye_care" | "drink" | "stand" | "custom"
+    ) || action_title.len() > 1024
         || action_message.len() > 16_384
     {
         return Err(crate::errors::code("invalidReminder"));
@@ -734,7 +736,7 @@ fn validate_import_data(data: &ExportData) -> Result<(), String> {
         }
         if !matches!(
             reminder.reminder_type.as_str(),
-            "drink" | "rest" | "eye_care" | "custom"
+            "drink" | "rest" | "eye_care" | "stand" | "custom"
         ) || reminder.action_completion_mode != "auto"
         {
             return Err(crate::errors::code("invalidReminder"));
@@ -1086,7 +1088,7 @@ pub fn create_reminder(
     validate_reminder_metadata(&request.icon, request.action_completion_mode.as_deref())?;
     let requested_break_duration = request.break_duration_minutes.unwrap_or_else(|| {
         if request.reminder_type == "rest" {
-            5
+            3
         } else {
             0
         }
@@ -1100,11 +1102,14 @@ pub fn create_reminder(
             .unwrap_or_else(|| match request.reminder_type.as_str() {
                 "rest" => requested_break_duration.saturating_mul(60),
                 "eye_care" => 20,
+                "stand" => 900,
                 _ => 0,
             });
-    let requested_action_enabled = request
-        .action_enabled
-        .unwrap_or(requested_break_notification || request.reminder_type == "eye_care");
+    let requested_action_enabled = request.action_enabled.unwrap_or(
+        requested_break_notification
+            || request.reminder_type == "eye_care"
+            || request.reminder_type == "stand",
+    );
     let requested_action_title = request.action_title.unwrap_or_default();
     let requested_action_message = request.action_message.unwrap_or_default();
     let (
@@ -1488,16 +1493,428 @@ pub fn release_notification(
         return Ok(());
     }
     let current = get_reminder_by_id(&conn, &reminder_id)?;
-    crate::lifecycle::finish(
+    let reset_ids = crate::lifecycle::finish(
         &conn,
         &current,
         &notification_id,
         finish_break_now.unwrap_or(false),
         Utc::now(),
     )?;
+    scheduler.drop_pending_reminders(&reset_ids);
     scheduler.complete_notification(&conn, &reminder_id, &notification_id);
     let _ = app.emit("reminders:changed", ());
     Ok(())
+}
+
+fn read_all_reminders_conn(conn: &Connection) -> Result<Vec<Reminder>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields FROM reminders ORDER BY created_at")
+        .map_err(|e| e.to_string())?;
+    let reminders = stmt
+        .query_map([], |row| {
+            Ok(Reminder {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                reminder_type: row.get(2)?,
+                icon: row.get(3)?,
+                message: row.get(4)?,
+                interval_minutes: row.get(5)?,
+                break_duration_minutes: row.get(6)?,
+                break_notification_enabled: row.get::<_, i32>(7)? != 0,
+                action_enabled: row.get::<_, i32>(8)? != 0,
+                action_title: row.get(9)?,
+                action_message: row.get(10)?,
+                action_duration_seconds: row.get(11)?,
+                action_completion_mode: row.get(12)?,
+                enabled: row.get::<_, i32>(13)? != 0,
+                next_trigger: row.get(14)?,
+                created_at: row.get(15)?,
+                updated_at: row.get(16)?,
+                template_fields: row
+                    .get::<_, Option<String>>(17)?
+                    .map(|value| serde_json::from_str(&value).unwrap_or_default()),
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(reminders)
+}
+
+fn current_language(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = 'language'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .unwrap_or_else(|| "zh-CN".to_string())
+}
+
+fn current_reminder_mode(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = 'reminder_mode'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .map(|value| crate::normalize_reminder_mode(&value).to_string())
+    .unwrap_or_else(|| "scientific".to_string())
+}
+
+fn reschedule_staggered_reminders_in_tx(
+    tx: &Connection,
+    target_ids: &[String],
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    if target_ids.is_empty() {
+        return Ok(());
+    }
+    let targets: HashSet<&str> = target_ids.iter().map(String::as_str).collect();
+    let mut stmt = tx
+        .prepare("SELECT id, reminder_type, interval_minutes FROM reminders WHERE enabled = 1")
+        .map_err(|e| e.to_string())?;
+    let enabled_rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(stmt);
+
+    let entries: Vec<(&str, &str, i64)> = enabled_rows
+        .iter()
+        .map(|(id, rtype, interval)| (id.as_str(), rtype.as_str(), *interval))
+        .collect();
+    let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+
+    for (id, rtype, interval) in &enabled_rows {
+        if !targets.contains(id.as_str()) {
+            continue;
+        }
+        let delay = crate::initial_delay_minutes(id, rtype, *interval, &entries);
+        let next_trigger = build_next_trigger_for_state_at(tx, delay, now);
+        tx.execute(
+            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
+            (&next_trigger, &now_str, id),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn apply_reminder_mode_at(
+    conn: &mut Connection,
+    mode: &str,
+    now: DateTime<Utc>,
+) -> Result<(Vec<String>, Vec<Reminder>), String> {
+    crate::settings::validate("reminder_mode", mode)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('reminder_mode', ?1)",
+        [mode],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let language = current_language(&tx);
+    let specs = crate::default_reminder_specs(mode, &language);
+    let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let mut updated_ids = Vec::new();
+
+    for spec in specs {
+        let exists: Option<i32> = tx
+            .query_row(
+                "SELECT enabled FROM reminders WHERE id = ?1",
+                [spec.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(enabled) = exists else {
+            continue;
+        };
+        crate::lifecycle::interrupt_in_transaction(&tx, Some(spec.id), now)?;
+        tx.execute(
+            "UPDATE reminders
+             SET interval_minutes = ?1,
+                 break_duration_minutes = ?2,
+                 break_notification_enabled = ?3,
+                 action_enabled = ?4,
+                 action_duration_seconds = ?5,
+                 updated_at = ?6
+             WHERE id = ?7",
+            (
+                spec.interval_minutes,
+                spec.break_duration_minutes,
+                i32::from(spec.break_notification_enabled),
+                i32::from(spec.action_enabled),
+                spec.action_duration_seconds,
+                &now_str,
+                spec.id,
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        if enabled == 0 {
+            tx.execute(
+                "UPDATE reminders SET next_trigger = NULL WHERE id = ?1",
+                [spec.id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        updated_ids.push(spec.id.to_string());
+    }
+
+    reschedule_staggered_reminders_in_tx(&tx, &updated_ids, now)?;
+    let reminders = read_all_reminders_conn(&tx)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((updated_ids, reminders))
+}
+
+fn set_standing_reminder_enabled_at(
+    conn: &mut Connection,
+    enabled: bool,
+    now: DateTime<Utc>,
+) -> Result<(bool, Reminder), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let language = current_language(&tx);
+    let mode = current_reminder_mode(&tx);
+    let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let existing: Option<i32> = tx
+        .query_row(
+            "SELECT enabled FROM reminders WHERE id = 'default-stand'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    let mut should_release = false;
+    match existing {
+        Some(_) => {
+            if !enabled {
+                crate::lifecycle::interrupt_in_transaction(&tx, Some("default-stand"), now)?;
+                should_release = true;
+            }
+            tx.execute(
+                "UPDATE reminders SET enabled = ?1, next_trigger = CASE WHEN ?1 = 0 THEN NULL ELSE next_trigger END, updated_at = ?2 WHERE id = 'default-stand'",
+                (i32::from(enabled), &now_str),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        None => {
+            let spec = crate::default_reminder_specs(&mode, &language)
+                .into_iter()
+                .find(|item| item.id == "default-stand")
+                .expect("default-stand spec should exist");
+            tx.execute(
+                "INSERT INTO reminders (id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?16)",
+                (
+                    spec.id,
+                    spec.name,
+                    spec.reminder_type,
+                    spec.icon,
+                    spec.message,
+                    spec.interval_minutes,
+                    spec.break_duration_minutes,
+                    i32::from(spec.break_notification_enabled),
+                    i32::from(spec.action_enabled),
+                    spec.action_title,
+                    spec.action_message,
+                    spec.action_duration_seconds,
+                    spec.action_completion_mode,
+                    i32::from(enabled),
+                    &now_str,
+                    &now_str,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+            crate::template::sync(&tx, &language).map_err(|e| e.to_string())?;
+        }
+    }
+
+    if enabled {
+        reschedule_staggered_reminders_in_tx(&tx, &["default-stand".to_string()], now)?;
+    }
+
+    let reminder = get_reminder_by_id(&tx, "default-stand")?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((should_release, reminder))
+}
+
+fn reset_default_reminders_at(
+    conn: &mut Connection,
+    mode: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<(Vec<String>, Vec<Reminder>), String> {
+    let resolved_mode = match mode {
+        Some(value) => {
+            crate::settings::validate("reminder_mode", value)?;
+            value.to_string()
+        }
+        None => current_reminder_mode(conn),
+    };
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('reminder_mode', ?1)",
+        [&resolved_mode],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let language = current_language(&tx);
+    let specs = crate::default_reminder_specs(&resolved_mode, &language);
+    let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let mut reset_ids = Vec::with_capacity(specs.len());
+
+    for spec in specs {
+        let existing_enabled: Option<i32> = tx
+            .query_row(
+                "SELECT enabled FROM reminders WHERE id = ?1",
+                [spec.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let target_enabled = if spec.id == "default-stand" {
+            existing_enabled.map(|v| v != 0).unwrap_or(spec.default_enabled)
+        } else {
+            spec.default_enabled
+        };
+
+        if existing_enabled.is_some() {
+            crate::lifecycle::interrupt_in_transaction(&tx, Some(spec.id), now)?;
+            tx.execute(
+                "UPDATE reminders
+                 SET name = ?1,
+                     reminder_type = ?2,
+                     icon = ?3,
+                     message = ?4,
+                     interval_minutes = ?5,
+                     break_duration_minutes = ?6,
+                     break_notification_enabled = ?7,
+                     action_enabled = ?8,
+                     action_title = ?9,
+                     action_message = ?10,
+                     action_duration_seconds = ?11,
+                     action_completion_mode = ?12,
+                     enabled = ?13,
+                     next_trigger = NULL,
+                     template_fields = NULL,
+                     updated_at = ?14
+                 WHERE id = ?15",
+                (
+                    spec.name,
+                    spec.reminder_type,
+                    spec.icon,
+                    spec.message,
+                    spec.interval_minutes,
+                    spec.break_duration_minutes,
+                    i32::from(spec.break_notification_enabled),
+                    i32::from(spec.action_enabled),
+                    spec.action_title,
+                    spec.action_message,
+                    spec.action_duration_seconds,
+                    spec.action_completion_mode,
+                    i32::from(target_enabled),
+                    &now_str,
+                    spec.id,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute(
+                "INSERT INTO reminders (id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?16)",
+                (
+                    spec.id,
+                    spec.name,
+                    spec.reminder_type,
+                    spec.icon,
+                    spec.message,
+                    spec.interval_minutes,
+                    spec.break_duration_minutes,
+                    i32::from(spec.break_notification_enabled),
+                    i32::from(spec.action_enabled),
+                    spec.action_title,
+                    spec.action_message,
+                    spec.action_duration_seconds,
+                    spec.action_completion_mode,
+                    i32::from(target_enabled),
+                    &now_str,
+                    &now_str,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        reset_ids.push(spec.id.to_string());
+    }
+
+    crate::template::sync(&tx, &language).map_err(|e| e.to_string())?;
+    reschedule_staggered_reminders_in_tx(&tx, &reset_ids, now)?;
+    let reminders = read_all_reminders_conn(&tx)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((reset_ids, reminders))
+}
+
+#[tauri::command]
+pub fn apply_reminder_mode(
+    app: AppHandle,
+    db: State<'_, Database>,
+    scheduler: State<'_, Scheduler>,
+    mode: String,
+) -> Result<Vec<Reminder>, String> {
+    let (affected_ids, reminders) = {
+        let mut conn = db.conn.lock().unwrap();
+        apply_reminder_mode_at(&mut conn, &mode, Utc::now())?
+    };
+    for id in &affected_ids {
+        scheduler.release_notification(id);
+    }
+    let _ = app.emit("settings:changed", ());
+    let _ = app.emit("reminders:changed", ());
+    Ok(reminders)
+}
+
+#[tauri::command]
+pub fn set_standing_reminder_enabled(
+    app: AppHandle,
+    db: State<'_, Database>,
+    scheduler: State<'_, Scheduler>,
+    enabled: bool,
+) -> Result<Reminder, String> {
+    let (should_release, reminder) = {
+        let mut conn = db.conn.lock().unwrap();
+        set_standing_reminder_enabled_at(&mut conn, enabled, Utc::now())?
+    };
+    if should_release {
+        scheduler.release_notification("default-stand");
+    }
+    let _ = app.emit("reminders:changed", ());
+    Ok(reminder)
+}
+
+#[tauri::command]
+pub fn reset_default_reminders(
+    app: AppHandle,
+    db: State<'_, Database>,
+    scheduler: State<'_, Scheduler>,
+    mode: Option<String>,
+) -> Result<Vec<Reminder>, String> {
+    let (affected_ids, reminders) = {
+        let mut conn = db.conn.lock().unwrap();
+        reset_default_reminders_at(&mut conn, mode.as_deref(), Utc::now())?
+    };
+    for id in &affected_ids {
+        scheduler.release_notification(id);
+    }
+    let _ = app.emit("settings:changed", ());
+    let _ = app.emit("reminders:changed", ());
+    Ok(reminders)
 }
 
 /// 保存设置
@@ -3288,5 +3705,93 @@ mod tests {
             .unwrap()
             .and_utc();
         assert!((next - now - Duration::minutes(20)).num_seconds().abs() <= 1);
+    }
+
+    #[test]
+    fn mode_switch_standing_toggle_and_reset_preserve_history_and_custom_reminders() {
+        let db = Database::in_memory();
+        let mut conn = db.conn.lock().unwrap();
+        crate::initialize_default_reminders(&mut conn, "zh-CN").unwrap();
+        let now = crate::settings::timestamp("2026-10-10T09:00:00").unwrap();
+        let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+
+        // Add a custom reminder and historical logs for default reminders.
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, icon, message, interval_minutes, enabled, next_trigger, created_at, updated_at) VALUES ('custom-1','Stretch wrists','custom','custom_leaf','Stretch',45,1,?1,?1,?1)",
+            [&now_str],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminder_logs (id, reminder_id, action, triggered_at, responded_at) VALUES ('log-1','default-drink','completed',?1,?1)",
+            [&now_str],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminder_logs (id, reminder_id, action, triggered_at, responded_at) VALUES ('log-2','default-rest','completed',?1,?1)",
+            [&now_str],
+        )
+        .unwrap();
+
+        // Enable standing desk reminder.
+        let (_, stand) = set_standing_reminder_enabled_at(&mut conn, true, now).unwrap();
+        assert!(stand.enabled);
+        assert_eq!(stand.interval_minutes, 60);
+        assert_eq!(stand.action_duration_seconds, 900);
+        assert!(stand.next_trigger.is_some());
+
+        // Switch to focus mode: built-in timings update, stand stays enabled, custom & logs stay intact.
+        apply_reminder_mode_at(&mut conn, "focus", now).unwrap();
+        assert_eq!(current_reminder_mode(&conn), "focus");
+        assert_eq!(
+            get_reminder_by_id(&conn, "default-drink")
+                .unwrap()
+                .interval_minutes,
+            75
+        );
+        let focus_rest = get_reminder_by_id(&conn, "default-rest").unwrap();
+        assert_eq!(focus_rest.interval_minutes, 60);
+        assert_eq!(focus_rest.action_duration_seconds, 300);
+        assert_eq!(
+            get_reminder_by_id(&conn, "default-eye-care")
+                .unwrap()
+                .interval_minutes,
+            30
+        );
+        let focus_stand = get_reminder_by_id(&conn, "default-stand").unwrap();
+        assert!(focus_stand.enabled);
+        assert_eq!(focus_stand.interval_minutes, 90);
+        assert_eq!(focus_stand.action_duration_seconds, 1200);
+        assert_eq!(
+            get_reminder_by_id(&conn, "custom-1")
+                .unwrap()
+                .interval_minutes,
+            45
+        );
+
+        // Customize a default, delete eye_care, then restore defaults for current (focus) mode.
+        conn.execute(
+            "UPDATE reminders SET name = 'My Drink', interval_minutes = 15 WHERE id = 'default-drink'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM reminders WHERE id = 'default-eye-care'", [])
+            .unwrap();
+
+        reset_default_reminders_at(&mut conn, None, now).unwrap();
+        let restored_drink = get_reminder_by_id(&conn, "default-drink").unwrap();
+        assert_eq!(restored_drink.name, "喝水提醒");
+        assert_eq!(restored_drink.interval_minutes, 75);
+        let restored_eye = get_reminder_by_id(&conn, "default-eye-care").unwrap();
+        assert!(restored_eye.enabled);
+        assert_eq!(restored_eye.interval_minutes, 30);
+        let restored_stand = get_reminder_by_id(&conn, "default-stand").unwrap();
+        assert!(restored_stand.enabled);
+        assert_eq!(restored_stand.interval_minutes, 90);
+        assert!(get_reminder_by_id(&conn, "custom-1").is_ok());
+
+        let log_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM reminder_logs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(log_count, 2);
     }
 }

@@ -39,6 +39,8 @@
   --type-rest-soft: rgb(40 150 110 / 11%);
   --type-eye-care: #de7c32;
   --type-eye-care-soft: rgb(222 124 50 / 12%);
+  --type-stand: #d8604c;
+  --type-stand-soft: rgb(216 96 76 / 12%);
   --type-custom: #8367b5;
   --type-custom-soft: rgb(131 103 181 / 11%);
 
@@ -116,6 +118,8 @@
   --type-rest-soft: rgb(78 203 155 / 16%);
   --type-eye-care: #f3a661;
   --type-eye-care-soft: rgb(243 166 97 / 17%);
+  --type-stand: #f28a78;
+  --type-stand-soft: rgb(242 138 120 / 17%);
   --type-custom: #b79ce6;
   --type-custom-soft: rgb(183 156 230 / 16%);
 
@@ -155,6 +159,8 @@
   --type-rest-soft: rgb(28 163 132 / 11%);
   --type-eye-care: #d98236;
   --type-eye-care-soft: rgb(217 130 54 / 12%);
+  --type-stand: #d95f6e;
+  --type-stand-soft: rgb(217 95 110 / 12%);
   --type-custom: #7c62e8;
   --type-custom-soft: rgb(124 98 232 / 11%);
 
@@ -193,6 +199,8 @@
   --type-rest-soft: rgb(58 212 168 / 16%);
   --type-eye-care: #f0ab64;
   --type-eye-care-soft: rgb(240 171 100 / 17%);
+  --type-stand: #f48795;
+  --type-stand-soft: rgb(244 135 149 / 17%);
   --type-custom: #a899ff;
   --type-custom-soft: rgb(168 153 255 / 16%);
 
@@ -232,6 +240,8 @@
   --type-rest-soft: rgb(16 163 127 / 11%);
   --type-eye-care: #dc8232;
   --type-eye-care-soft: rgb(220 130 50 / 12%);
+  --type-stand: #d8604c;
+  --type-stand-soft: rgb(216 96 76 / 12%);
   --type-custom: #7464d4;
   --type-custom-soft: rgb(116 100 212 / 11%);
 
@@ -270,6 +280,8 @@
   --type-rest-soft: rgb(52 211 153 / 16%);
   --type-eye-care: #f4a85c;
   --type-eye-care-soft: rgb(244 168 92 / 17%);
+  --type-stand: #f28a78;
+  --type-stand-soft: rgb(242 138 120 / 17%);
   --type-custom: #a594f9;
   --type-custom-soft: rgb(165 148 249 / 16%);
 

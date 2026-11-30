@@ -61,6 +61,8 @@ const primaryLabel = computed(() => {
       return t('notification.startEyeCare')
     if (props.visual.type === 'rest')
       return t('notification.startBreak')
+    if (props.visual.type === 'stand')
+      return t('presets.standActionTitle')
     return props.actionTitle || t('ui.startAction')
   }
   return t(props.visual.type === 'drink' ? 'notification.drank' : 'notification.complete')
@@ -70,7 +72,7 @@ const headerTagLabel = computed(() => {
     return t('settings.previewBadge')
   return props.visual.type === 'custom' ? t('common.appName') : props.visual.label
 })
-const countdownMessage = computed(() => props.actionMessage || (props.visual.type === 'eye_care' ? t('notification.eyeHint') : props.visual.type === 'rest' ? t('notification.restHint') : props.message))
+const countdownMessage = computed(() => props.actionMessage || (props.visual.type === 'eye_care' ? t('notification.eyeHint') : props.visual.type === 'rest' ? t('notification.restHint') : props.visual.type === 'stand' ? t('presets.standHint') : props.message))
 const primaryAsset = computed(() => props.visual.mascotAsset || props.visual.iconAsset)
 const statusAsset = computed(() => props.visual.statusAsset || primaryAsset.value)
 const showStatusAsset = computed(() => Boolean(props.breakMode && props.visual.type !== 'eye_care' && statusAsset.value))
@@ -177,7 +179,7 @@ const progress = computed(() => Math.max(0, Math.min(1, props.remainingProgress 
         <footer v-if="!completed" class="notification-actions">
           <template v-if="breakMode">
             <button class="complete-button finish-button" :disabled="pending" type="button" @click="emit('finish')">
-              {{ t(visual.type === 'rest' ? 'notification.finishBreak' : 'notification.complete') }}
+              {{ t(visual.type === 'rest' ? 'notification.finishBreak' : visual.type === 'stand' ? 'presets.standFinishButton' : 'notification.complete') }}
             </button>
             <button class="collapse-button" :disabled="pending" type="button" @click="emit('collapse', true)">
               {{ t('ui.collapse') }}
@@ -257,6 +259,7 @@ const progress = computed(() => Math.max(0, Math.min(1, props.remainingProgress 
 .palette-paper.notification-drink { --popup-accent: #357fc4; --popup-halo: rgb(53 127 196 / 11%); }
 .palette-paper.notification-rest { --popup-accent: #28966e; --popup-halo: rgb(40 150 110 / 11%); }
 .palette-paper.notification-eye_care { --popup-accent: #de7c32; --popup-halo: rgb(222 124 50 / 12%); }
+.palette-paper.notification-stand { --popup-accent: #d8604c; --popup-halo: rgb(216 96 76 / 12%); }
 
 [data-theme='dark'] .palette-paper {
   --popup-surface:
@@ -279,6 +282,7 @@ const progress = computed(() => Math.max(0, Math.min(1, props.remainingProgress 
 [data-theme='dark'] .palette-paper.notification-drink { --popup-accent: #69ade8; --popup-halo: rgb(105 173 232 / 15%); }
 [data-theme='dark'] .palette-paper.notification-rest { --popup-accent: #4ecb9b; --popup-halo: rgb(78 203 155 / 15%); }
 [data-theme='dark'] .palette-paper.notification-eye_care { --popup-accent: #f3a661; --popup-halo: rgb(243 166 97 / 16%); }
+[data-theme='dark'] .palette-paper.notification-stand { --popup-accent: #f28a78; --popup-halo: rgb(242 138 120 / 16%); }
 
 /* ===== Palette 2: Linear Aurora (极光星曜 · ink) ===== */
 .palette-ink {
@@ -302,6 +306,7 @@ const progress = computed(() => Math.max(0, Math.min(1, props.remainingProgress 
 .palette-ink.notification-drink { --popup-accent: #3f7cf0; --popup-halo: rgb(63 124 240 / 11%); }
 .palette-ink.notification-rest { --popup-accent: #1ca384; --popup-halo: rgb(28 163 132 / 11%); }
 .palette-ink.notification-eye_care { --popup-accent: #d98236; --popup-halo: rgb(217 130 54 / 12%); }
+.palette-ink.notification-stand { --popup-accent: #d95f6e; --popup-halo: rgb(217 95 110 / 12%); }
 
 [data-theme='dark'] .palette-ink {
   --popup-surface:
@@ -324,6 +329,7 @@ const progress = computed(() => Math.max(0, Math.min(1, props.remainingProgress 
 [data-theme='dark'] .palette-ink.notification-drink { --popup-accent: #6ea8ff; --popup-halo: rgb(110 168 255 / 16%); }
 [data-theme='dark'] .palette-ink.notification-rest { --popup-accent: #3ad4a8; --popup-halo: rgb(58 212 168 / 16%); }
 [data-theme='dark'] .palette-ink.notification-eye_care { --popup-accent: #f0ab64; --popup-halo: rgb(240 171 100 / 16%); }
+[data-theme='dark'] .palette-ink.notification-stand { --popup-accent: #f48795; --popup-halo: rgb(244 135 149 / 16%); }
 
 /* ===== Palette 3: Cloud Porcelain (云境冰瓷 · sage) ===== */
 .palette-sage {
@@ -347,6 +353,7 @@ const progress = computed(() => Math.max(0, Math.min(1, props.remainingProgress 
 .palette-sage.notification-drink { --popup-accent: #2e7cf6; --popup-halo: rgb(46 124 246 / 11%); }
 .palette-sage.notification-rest { --popup-accent: #10a37f; --popup-halo: rgb(16 163 127 / 11%); }
 .palette-sage.notification-eye_care { --popup-accent: #dc8232; --popup-halo: rgb(220 130 50 / 12%); }
+.palette-sage.notification-stand { --popup-accent: #d8604c; --popup-halo: rgb(216 96 76 / 12%); }
 
 [data-theme='dark'] .palette-sage {
   --popup-surface:
@@ -369,6 +376,7 @@ const progress = computed(() => Math.max(0, Math.min(1, props.remainingProgress 
 [data-theme='dark'] .palette-sage.notification-drink { --popup-accent: #60a5fa; --popup-halo: rgb(96 165 250 / 16%); }
 [data-theme='dark'] .palette-sage.notification-rest { --popup-accent: #34d399; --popup-halo: rgb(52 211 153 / 16%); }
 [data-theme='dark'] .palette-sage.notification-eye_care { --popup-accent: #f4a85c; --popup-halo: rgb(244 168 92 / 16%); }
+[data-theme='dark'] .palette-sage.notification-stand { --popup-accent: #f28a78; --popup-halo: rgb(242 138 120 / 16%); }
 
 /* ===== Header ===== */
 .notification-header { display: flex; align-items: center; gap: 7px; min-height: 22px; flex-shrink: 0; }

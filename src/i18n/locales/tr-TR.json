@@ -44,7 +44,7 @@
     "rest": {
       "label": "Dinlenme hatırlatıcısı",
       "description": "Bir süre ayağa kalkın ve gerin.",
-      "shortMessage": "Ayağa kalkın ve iki dakika boyunca hareket edin.",
+      "shortMessage": "Ayağa kalkın ve üç dakika boyunca hareket edin.",
       "defaultName": "Dinlenme hatırlatıcısı"
     },
     "eyeCare": {
@@ -63,7 +63,7 @@
   },
   "form": {
     "title": "Hatırlatıcı Ekle",
-    "subtitle": "Varsayılanlar: 90 dakikada bir su; 60 dakikada bir 5 dakika mola; 20 saniye göz dinlendirme.",
+    "subtitle": "Varsayılanlar: 60 dakikada bir su; 50 dakikada bir 3 dakika mola; 20 dakikada bir 20 saniye göz dinlendirme.",
     "type": "Tür",
     "customIcon": "Simge",
     "customIconStar": "Yıldız simgesi",

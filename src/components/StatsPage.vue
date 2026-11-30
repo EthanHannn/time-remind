@@ -121,7 +121,7 @@ function getVisual(type: string, icon?: string) {
 }
 
 function getTypeCssVars(type: string) {
-  const key = type === 'drink' ? 'drink' : type === 'rest' ? 'rest' : type === 'eye_care' ? 'eye-care' : 'custom'
+  const key = type === 'drink' ? 'drink' : type === 'rest' ? 'rest' : type === 'eye_care' ? 'eye-care' : type === 'stand' ? 'stand' : 'custom'
   return {
     accent: `var(--type-${key})`,
     soft: `var(--type-${key}-soft)`,

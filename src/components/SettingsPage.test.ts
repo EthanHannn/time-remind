@@ -109,3 +109,46 @@ it('switches between the three settings tabs cleanly', async () => {
   expect((panels[2]!.element as HTMLElement).style.display).not.toBe('none')
   wrapper.unmount()
 })
+
+it('switches rhythm modes, toggles standing desk reminder, and restores defaults after confirmation', async () => {
+  vi.mocked(confirm).mockResolvedValue(true)
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'get_all_settings')
+      return { language: 'zh-CN', reminder_mode: 'scientific' }
+    if (command === 'get_reminders')
+      return [{ id: 'default-stand', enabled: false }]
+    if (command === 'get_platform_capabilities')
+      return { supportsAutostart: true, supportsSilentStart: true, supportsFullscreenDetection: true }
+    if (command === 'apply_reminder_mode')
+      return [{ id: 'default-stand', enabled: false }]
+    if (command === 'set_standing_reminder_enabled')
+      return { id: 'default-stand', enabled: true }
+    if (command === 'reset_default_reminders')
+      return [{ id: 'default-stand', enabled: true }]
+    return undefined
+  })
+
+  const wrapper = mount(SettingsPage, { global: { stubs: { LanguageSelect: true, MascotStyleSettings: true, NotificationAppearanceSettings: true } } })
+  await flushPromises()
+  await wrapper.findAll('.settings-tab')[1]!.trigger('click')
+
+  const modeCards = wrapper.findAll('.rhythm-mode-card')
+  expect(modeCards).toHaveLength(2)
+  expect(modeCards[0]!.attributes('aria-checked')).toBe('true')
+  await modeCards[1]!.trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('apply_reminder_mode', { mode: 'focus' })
+  expect(modeCards[1]!.attributes('aria-checked')).toBe('true')
+
+  const standingCheckbox = wrapper.get('.rhythm-standing-row input[type="checkbox"]')
+  await standingCheckbox.setValue(true)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('set_standing_reminder_enabled', { enabled: true })
+
+  await wrapper.get('.reset-defaults-button').trigger('click')
+  await flushPromises()
+  expect(confirm).toHaveBeenCalled()
+  expect(invoke).toHaveBeenCalledWith('reset_default_reminders', { mode: 'focus' })
+  expect(wrapper.get('.preset-feedback').text()).toContain(useI18n().t('presets.resetDefaultsSuccess'))
+  wrapper.unmount()
+})

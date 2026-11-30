@@ -609,6 +609,38 @@ impl Scheduler {
         Ok(())
     }
 
+    pub fn drop_pending_reminders(&self, reminder_ids: &[String]) {
+        if reminder_ids.is_empty() {
+            return;
+        }
+        let ids: HashSet<&str> = reminder_ids.iter().map(String::as_str).collect();
+        let removed_any = {
+            let mut queue = self.queue.lock().unwrap();
+            let before = queue.pending.len();
+            queue
+                .pending
+                .retain(|item| !ids.contains(item.reminder_id.as_str()));
+            let removed = queue.pending.len() != before;
+            if removed {
+                queue.revision += 1;
+            }
+            let current_id = queue
+                .current
+                .as_ref()
+                .map(|item| item.reminder_id.as_str());
+            let mut active = self.active_reminders.lock().unwrap();
+            for id in reminder_ids {
+                if current_id != Some(id.as_str()) {
+                    active.remove(id);
+                }
+            }
+            removed
+        };
+        if removed_any {
+            self.emit_queue_state();
+        }
+    }
+
     pub fn release_notification(&self, reminder_id: &str) -> bool {
         self.clear_active(reminder_id);
 
@@ -942,7 +974,8 @@ impl Scheduler {
                         false,
                         now,
                     ) {
-                        Ok(()) => {
+                        Ok(reset_ids) => {
+                            self.drop_pending_reminders(&reset_ids);
                             self.complete_notification(
                                 &conn,
                                 &current.reminder_id,

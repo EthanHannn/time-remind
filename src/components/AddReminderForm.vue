@@ -56,8 +56,12 @@ function applyTypeDefaults(type: string) {
     : (visual.defaultActionDurationSeconds ?? 20)
   actionTitle.value = type === 'rest'
     ? t('notification.startBreak')
-    : visual.label
-  actionMessage.value = visual.shortMessage
+    : type === 'stand'
+      ? t('presets.standActionTitle')
+      : visual.label
+  actionMessage.value = type === 'stand'
+    ? t('presets.standActionMessage')
+    : visual.shortMessage
 }
 
 if (props.reminder) {
@@ -401,6 +405,10 @@ function handleSubmit() {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.type-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .type-card {

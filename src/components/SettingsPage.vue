@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Language } from '../i18n'
-import type { ExportData, FrontendSettings, ImportMode } from '../types/data'
+import type { ExportData, FrontendSettings, ImportMode, ReminderMode } from '../types/data'
 import type { PlatformCapabilities } from '../types/platform'
+import type { Reminder } from '../types/reminder'
 import type { MascotStyle } from '../utils/mascotStyles'
 import type { NotificationAppearance } from '../utils/notificationAppearance'
 import type { NotificationPaletteSetting } from '../utils/notificationPalette'
@@ -50,6 +51,11 @@ const mascotStyle = shallowRef<MascotStyle>('classic')
 const notificationAppearance = shallowRef<NotificationAppearance>('soft')
 const notificationPalette = shallowRef<NotificationPaletteSetting>('auto')
 const language = ref<Language>(currentLanguage.value)
+const reminderMode = shallowRef<ReminderMode>('scientific')
+const standingEnabled = ref(false)
+const presetBusy = ref(false)
+const presetMessage = ref('')
+const presetMessageIsError = ref(false)
 const notificationDuration = ref(30)
 const postponeOptions = ref([5, 10, 15])
 const soundEnabled = ref(true)
@@ -165,6 +171,8 @@ async function loadSettings() {
   notificationAppearance.value = 'soft'
   notificationPalette.value = 'auto'
   theme.value = 'system'
+  reminderMode.value = 'scientific'
+  standingEnabled.value = false
   notificationDuration.value = 30
   postponeOptions.value = [5, 10, 15]
   soundEnabled.value = true
@@ -197,6 +205,9 @@ async function loadSettings() {
       await loadLanguage(settings)
       language.value = currentLanguage.value
       hasFrontendSettingsInDb = true
+    }
+    if (settings.reminder_mode === 'focus' || settings.reminder_mode === 'scientific') {
+      reminderMode.value = settings.reminder_mode
     }
     if (settings.notification_duration) {
       notificationDuration.value = Number(settings.notification_duration) || 30
@@ -235,6 +246,16 @@ async function loadSettings() {
     }
     if (settings.silent_start !== undefined) {
       silentStart.value = settings.silent_start === 'true'
+    }
+    try {
+      const reminders = await invoke<Reminder[]>('get_reminders')
+      if (Array.isArray(reminders)) {
+        const stand = reminders.find(item => item.id === 'default-stand')
+        standingEnabled.value = Boolean(stand?.enabled)
+      }
+    }
+    catch {
+      // Non-fatal if reminder list could not be read during settings init.
     }
   }
   catch (error) {
@@ -571,6 +592,85 @@ async function handleImport() {
     importing.value = false
   }
 }
+
+async function handleSelectReminderMode(mode: ReminderMode) {
+  if (presetBusy.value || reminderMode.value === mode)
+    return
+  presetBusy.value = true
+  presetMessage.value = ''
+  presetMessageIsError.value = false
+  const previousMode = reminderMode.value
+  reminderMode.value = mode
+  try {
+    const reminders = await invoke<Reminder[]>('apply_reminder_mode', { mode })
+    if (Array.isArray(reminders)) {
+      const stand = reminders.find(item => item.id === 'default-stand')
+      standingEnabled.value = Boolean(stand?.enabled)
+    }
+    presetMessage.value = t('presets.modeAppliedSuccess')
+  }
+  catch (err) {
+    reminderMode.value = previousMode
+    presetMessageIsError.value = true
+    presetMessage.value = t('feedback.failed', { error: formatError(err) })
+  }
+  finally {
+    presetBusy.value = false
+  }
+}
+
+async function handleStandingToggle() {
+  if (presetBusy.value)
+    return
+  const nextEnabled = standingEnabled.value
+  presetBusy.value = true
+  presetMessage.value = ''
+  presetMessageIsError.value = false
+  try {
+    const updated = await invoke<Reminder>('set_standing_reminder_enabled', { enabled: nextEnabled })
+    if (updated && typeof updated.enabled === 'boolean')
+      standingEnabled.value = updated.enabled
+  }
+  catch (err) {
+    standingEnabled.value = !nextEnabled
+    presetMessageIsError.value = true
+    presetMessage.value = t('feedback.failed', { error: formatError(err) })
+  }
+  finally {
+    presetBusy.value = false
+  }
+}
+
+async function handleResetDefaultReminders() {
+  if (presetBusy.value)
+    return
+  const confirmed = await confirm(t('presets.resetDefaultsConfirmMessage'), {
+    title: t('presets.resetDefaultsConfirmTitle'),
+    kind: 'warning',
+    okLabel: t('presets.resetDefaultsButton'),
+    cancelLabel: t('common.cancel'),
+  })
+  if (!confirmed)
+    return
+  presetBusy.value = true
+  presetMessage.value = ''
+  presetMessageIsError.value = false
+  try {
+    const reminders = await invoke<Reminder[]>('reset_default_reminders', { mode: reminderMode.value })
+    if (Array.isArray(reminders)) {
+      const stand = reminders.find(item => item.id === 'default-stand')
+      standingEnabled.value = Boolean(stand?.enabled)
+    }
+    presetMessage.value = t('presets.resetDefaultsSuccess')
+  }
+  catch (err) {
+    presetMessageIsError.value = true
+    presetMessage.value = t('feedback.failed', { error: formatError(err) })
+  }
+  finally {
+    presetBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -662,6 +762,88 @@ async function handleImport() {
           :aria-labelledby="`${fieldId}-tab-reminders`"
           class="settings-panel"
         >
+          <section class="setting-section">
+            <div class="section-heading">
+              <h3 class="section-title">
+                {{ t('presets.rhythmSectionTitle') }}
+              </h3>
+              <p class="setting-description">
+                {{ t('presets.rhythmSectionHint') }}
+              </p>
+            </div>
+
+            <div class="rhythm-mode-grid" role="radiogroup" :aria-label="t('presets.rhythmSectionTitle')">
+              <button
+                type="button"
+                role="radio"
+                class="rhythm-mode-card"
+                :class="{ 'rhythm-mode-card-active': reminderMode === 'scientific' }"
+                :aria-checked="reminderMode === 'scientific'"
+                :disabled="presetBusy"
+                @click="handleSelectReminderMode('scientific')"
+              >
+                <span class="rhythm-mode-title">{{ t('presets.modeScientificTitle') }}</span>
+                <span class="rhythm-mode-desc">{{ t('presets.modeScientificDesc') }}</span>
+                <span class="rhythm-mode-meta">{{ t('presets.modeScientificMeta') }}</span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                class="rhythm-mode-card"
+                :class="{ 'rhythm-mode-card-active': reminderMode === 'focus' }"
+                :aria-checked="reminderMode === 'focus'"
+                :disabled="presetBusy"
+                @click="handleSelectReminderMode('focus')"
+              >
+                <span class="rhythm-mode-title">{{ t('presets.modeFocusTitle') }}</span>
+                <span class="rhythm-mode-desc">{{ t('presets.modeFocusDesc') }}</span>
+                <span class="rhythm-mode-meta">{{ t('presets.modeFocusMeta') }}</span>
+              </button>
+            </div>
+
+            <div class="setting-row rhythm-standing-row">
+              <div class="setting-inline-copy">
+                <label class="setting-label" :for="`${fieldId}-standing-desk`">{{ t('presets.standingDeskTitle') }}</label>
+                <p class="setting-description">
+                  {{ t('presets.standingDeskDesc') }}
+                </p>
+              </div>
+              <label class="switch" :class="{ 'switch-loading': presetBusy }">
+                <input
+                  :id="`${fieldId}-standing-desk`"
+                  v-model="standingEnabled"
+                  :aria-label="t('presets.standingDeskTitle')"
+                  :disabled="presetBusy"
+                  type="checkbox"
+                  @change="handleStandingToggle"
+                >
+                <span class="slider" />
+              </label>
+            </div>
+
+            <div class="setting-row rhythm-reset-row">
+              <div class="setting-inline-copy">
+                <span class="setting-label">{{ t('presets.resetDefaultsTitle') }}</span>
+                <p class="setting-description">
+                  {{ t('presets.resetDefaultsDesc') }}
+                </p>
+              </div>
+              <button
+                class="data-button reset-defaults-button"
+                :disabled="presetBusy"
+                type="button"
+                @click="handleResetDefaultReminders"
+              >
+                {{ t('presets.resetDefaultsButton') }}
+              </button>
+            </div>
+
+            <p v-if="presetMessage" :role="presetMessageIsError ? 'alert' : 'status'" class="preset-feedback" :class="{ 'message-error': presetMessageIsError }">
+              {{ presetMessage }}
+            </p>
+          </section>
+
           <section class="setting-section">
             <div class="section-heading">
               <h3 class="section-title">
@@ -1066,7 +1248,20 @@ input:checked + .slider::before { transform: translateX(14px); }
 .data-button:disabled, .mode-button:disabled { opacity: 0.5; cursor: wait; }
 .hint { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: var(--text-secondary); }
 .message { margin: 10px 0 0; padding: 10px; border-radius: 10px; background: var(--color-primary-light); color: var(--text-primary); font-size: 12px; }
+.preset-feedback { margin: 8px 0 0; padding: 9px 10px; border-radius: 10px; background: var(--color-primary-light); color: var(--text-primary); font-size: 12px; }
 .message-error { color: var(--color-danger); }
+
+.rhythm-mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.rhythm-mode-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 11px; border-radius: 11px; border: 1px solid var(--settings-border); background: var(--settings-inset); text-align: left; transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease; }
+.rhythm-mode-card:hover:not(:disabled) { border-color: var(--border-color-hover); }
+.rhythm-mode-card-active { border-color: var(--color-primary); background: var(--color-primary-light); box-shadow: var(--shadow-sm); }
+.rhythm-mode-card:disabled { opacity: 0.6; cursor: wait; }
+.rhythm-mode-title { font-size: 12px; font-weight: 650; color: var(--text-primary); }
+.rhythm-mode-desc { font-size: 11px; line-height: 1.45; color: var(--text-secondary); }
+.rhythm-mode-meta { margin-top: 2px; font-size: 10.5px; line-height: 1.4; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.rhythm-mode-card-active .rhythm-mode-meta { color: var(--text-secondary); }
+.rhythm-standing-row { margin-top: 6px; }
+.reset-defaults-button { flex-shrink: 0; white-space: nowrap; }
 
 button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .slide-down-enter-active, .slide-down-leave-active { transition: opacity 150ms ease; }

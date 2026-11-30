@@ -13,12 +13,15 @@ export interface ReminderLog {
   responded_at: string | null
 }
 
+export type ReminderMode = 'scientific' | 'focus'
+
 export interface FrontendSettings {
   theme: 'light' | 'dark' | 'system'
   mascotStyle?: MascotStyle
   notificationAppearance?: NotificationAppearance
   notificationPalette?: NotificationPaletteSetting
   language?: Language
+  reminderMode?: ReminderMode
   notificationDuration: number
   postponeOptions: number[]
   soundEnabled?: boolean

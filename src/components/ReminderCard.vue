@@ -116,6 +116,7 @@ const durationLabel = computed(() => {
 .reminder-type-drink { --card-accent: var(--type-drink); --card-soft: var(--type-drink-soft); }
 .reminder-type-rest { --card-accent: var(--type-rest); --card-soft: var(--type-rest-soft); }
 .reminder-type-eye_care { --card-accent: var(--type-eye-care); --card-soft: var(--type-eye-care-soft); }
+.reminder-type-stand { --card-accent: var(--type-stand); --card-soft: var(--type-stand-soft); }
 .reminder-type-custom { --card-accent: var(--type-custom); --card-soft: var(--type-custom-soft); }
 
 .reminder-card-disabled { opacity: 0.58; }

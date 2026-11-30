@@ -122,17 +122,156 @@ fn record_outcome(
     Ok(())
 }
 
+const REST_EYE_CARE_RESET_MIN_ACTION_SECONDS: i64 = 120;
+const REST_EYE_CARE_RESET_MIN_ELAPSED_SECONDS: i64 = 20;
+const REST_STAND_BUFFER_MINUTES: i64 = 15;
+const STAND_REST_BUFFER_MIN_ACTION_SECONDS: i64 = 300;
+const STAND_REST_BUFFER_MIN_ELAPSED_SECONDS: i64 = 60;
+const STAND_REST_BUFFER_MINUTES: i64 = 10;
+
+fn should_coordinate_after_rest(
+    reminder: &Reminder,
+    started_at: &str,
+    manual: bool,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    if reminder.reminder_type != "rest"
+        || !reminder.action_enabled
+        || reminder.action_duration_seconds < REST_EYE_CARE_RESET_MIN_ACTION_SECONDS
+    {
+        return Ok(false);
+    }
+    if !manual {
+        return Ok(true);
+    }
+    let elapsed_seconds = (now - crate::settings::timestamp(started_at)?).num_seconds();
+    Ok(elapsed_seconds >= REST_EYE_CARE_RESET_MIN_ELAPSED_SECONDS)
+}
+
+fn should_coordinate_after_stand(
+    reminder: &Reminder,
+    started_at: &str,
+    manual: bool,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    if reminder.reminder_type != "stand"
+        || !reminder.action_enabled
+        || reminder.action_duration_seconds < STAND_REST_BUFFER_MIN_ACTION_SECONDS
+    {
+        return Ok(false);
+    }
+    if !manual {
+        return Ok(true);
+    }
+    let elapsed_seconds = (now - crate::settings::timestamp(started_at)?).num_seconds();
+    Ok(elapsed_seconds >= STAND_REST_BUFFER_MIN_ELAPSED_SECONDS)
+}
+
+fn reset_enabled_eye_care_after_rest(
+    tx: &Connection,
+    rest_reminder_id: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, String> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT id, interval_minutes
+             FROM reminders
+             WHERE enabled = 1
+               AND reminder_type = 'eye_care'
+               AND id != ?1
+               AND id NOT IN (SELECT reminder_id FROM active_notifications WHERE started_at IS NOT NULL)",
+        )
+        .map_err(|e| e.to_string())?;
+    let targets = stmt
+        .query_map([rest_reminder_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(stmt);
+
+    let now_str = stamp(now);
+    let mut reset_ids = Vec::with_capacity(targets.len());
+    for (eye_id, interval_minutes) in targets {
+        let next_trigger =
+            crate::commands::build_next_trigger_for_state_at(tx, interval_minutes, now);
+        tx.execute(
+            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
+            (&next_trigger, &now_str, &eye_id),
+        )
+        .map_err(|e| e.to_string())?;
+        reset_ids.push(eye_id);
+    }
+    Ok(reset_ids)
+}
+
+fn buffer_nearby_reminders(
+    tx: &Connection,
+    source_reminder_id: &str,
+    target_type: &str,
+    buffer_minutes: i64,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, String> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT id, interval_minutes, next_trigger
+             FROM reminders
+             WHERE enabled = 1
+               AND reminder_type = ?1
+               AND id != ?2
+               AND id NOT IN (SELECT reminder_id FROM active_notifications WHERE started_at IS NOT NULL)",
+        )
+        .map_err(|e| e.to_string())?;
+    let targets = stmt
+        .query_map((target_type, source_reminder_id), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(stmt);
+
+    let now_str = stamp(now);
+    let mut adjusted_ids = Vec::new();
+    for (target_id, interval_minutes, next_trigger) in targets {
+        let delay = buffer_minutes.min(interval_minutes.max(1));
+        let min_next = now + Duration::minutes(delay);
+        let needs_buffer = match next_trigger.as_deref() {
+            Some(value) => crate::settings::timestamp(value)
+                .map(|scheduled| scheduled < min_next)
+                .unwrap_or(true),
+            None => false,
+        };
+        if !needs_buffer {
+            continue;
+        }
+        let next = crate::commands::build_next_trigger_for_state_at(tx, delay, now);
+        tx.execute(
+            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
+            (&next, &now_str, &target_id),
+        )
+        .map_err(|e| e.to_string())?;
+        adjusted_ids.push(target_id);
+    }
+    Ok(adjusted_ids)
+}
+
 pub fn finish(
     conn: &Connection,
     reminder: &Reminder,
     id: &str,
     manual: bool,
     now: DateTime<Utc>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let (triggered, deadline): (String, String) = tx.query_row(
-        "SELECT triggered_at, deadline FROM active_notifications WHERE notification_id = ?1 AND reminder_id = ?2 AND started_at IS NOT NULL",
-        (id, &reminder.id), |r| Ok((r.get(0)?, r.get(1)?))).map_err(|_| crate::errors::code("unavailable"))?;
+    let (triggered, started, deadline): (String, String, String) = tx.query_row(
+        "SELECT triggered_at, started_at, deadline FROM active_notifications WHERE notification_id = ?1 AND reminder_id = ?2 AND started_at IS NOT NULL",
+        (id, &reminder.id), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|_| crate::errors::code("unavailable"))?;
     if !manual && crate::settings::timestamp(&deadline)? > now {
         return Err(crate::errors::code("actionPending"));
     }
@@ -145,7 +284,27 @@ pub fn finish(
         now,
         reminder.interval_minutes,
     )?;
-    tx.commit().map_err(|e| e.to_string())
+    let mut coordinated_ids = Vec::new();
+    if should_coordinate_after_rest(reminder, &started, manual, now)? {
+        coordinated_ids.extend(reset_enabled_eye_care_after_rest(&tx, &reminder.id, now)?);
+        coordinated_ids.extend(buffer_nearby_reminders(
+            &tx,
+            &reminder.id,
+            "stand",
+            REST_STAND_BUFFER_MINUTES,
+            now,
+        )?);
+    } else if should_coordinate_after_stand(reminder, &started, manual, now)? {
+        coordinated_ids.extend(buffer_nearby_reminders(
+            &tx,
+            &reminder.id,
+            "rest",
+            STAND_REST_BUFFER_MINUTES,
+            now,
+        )?);
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(coordinated_ids)
 }
 
 // Manual pause, disable, import and restart interrupt an action; they never complete it.
@@ -344,6 +503,125 @@ mod tests {
             now + Duration::minutes(61),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn completing_rest_action_resets_enabled_eye_care_reminders() {
+        let db = Database::in_memory();
+        let now = crate::settings::timestamp("2026-10-10T10:00:00").unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, message, enabled, interval_minutes, action_enabled, action_duration_seconds, next_trigger, created_at, updated_at) VALUES ('rest-1','Rest','rest','Rest',1,50,1,180,?1,?1,?1)",
+            [stamp(now)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, message, enabled, interval_minutes, action_enabled, action_duration_seconds, next_trigger, created_at, updated_at) VALUES ('eye-1','Eye','eye_care','Eye',1,20,1,20,?1,?1,?1)",
+            [stamp(now + Duration::minutes(1))],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, message, enabled, interval_minutes, action_enabled, action_duration_seconds, next_trigger, created_at, updated_at) VALUES ('eye-off','Eye off','eye_care','Eye',0,20,1,20,?1,?1,?1)",
+            [stamp(now + Duration::minutes(1))],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, message, enabled, interval_minutes, action_enabled, action_duration_seconds, next_trigger, created_at, updated_at) VALUES ('drink-1','Drink','drink','Drink',1,60,0,0,?1,?1,?1)",
+            [stamp(now + Duration::minutes(10))],
+        )
+        .unwrap();
+
+        let rest = crate::commands::get_reminder_by_id(&conn, "rest-1").unwrap();
+
+        // Manual finish after only 5s should NOT reset eye care.
+        shown(&conn, "rest-1", "inst-short", now).unwrap();
+        respond(&conn, &rest, "inst-short", "completed", None, now).unwrap();
+        let reset = finish(&conn, &rest, "inst-short", true, now + Duration::seconds(5)).unwrap();
+        assert!(reset.is_empty());
+        let eye_next: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(eye_next, stamp(now + Duration::minutes(1)));
+
+        // Completing the full 180s rest countdown resets enabled eye_care, leaving disabled eye_care and drink untouched.
+        let round2 = now + Duration::minutes(50);
+        shown(&conn, "rest-1", "inst-full", round2).unwrap();
+        respond(&conn, &rest, "inst-full", "completed", None, round2).unwrap();
+        let finished_at = round2 + Duration::seconds(180);
+        let reset = finish(&conn, &rest, "inst-full", false, finished_at).unwrap();
+        assert_eq!(reset, vec!["eye-1".to_string()]);
+        let eye_next: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(eye_next, stamp(finished_at + Duration::minutes(20)));
+        let disabled_eye_next: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-off'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(disabled_eye_next, stamp(now + Duration::minutes(1)));
+        let drink_next: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'drink-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(drink_next, stamp(now + Duration::minutes(10)));
+    }
+
+    #[test]
+    fn rest_and_stand_coordinate_without_redundant_interruptions() {
+        let db = Database::in_memory();
+        let now = crate::settings::timestamp("2026-10-10T10:00:00").unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, message, enabled, interval_minutes, action_enabled, action_duration_seconds, next_trigger, created_at, updated_at) VALUES ('rest-1','Rest','rest','Rest',1,50,1,180,?1,?1,?1)",
+            [stamp(now)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, message, enabled, interval_minutes, action_enabled, action_duration_seconds, next_trigger, created_at, updated_at) VALUES ('stand-1','Stand','stand','Stand',1,60,1,900,?1,?1,?1)",
+            [stamp(now + Duration::minutes(4))],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, reminder_type, message, enabled, interval_minutes, action_enabled, action_duration_seconds, next_trigger, created_at, updated_at) VALUES ('eye-1','Eye','eye_care','Eye',1,20,1,20,?1,?1,?1)",
+            [stamp(now + Duration::minutes(12))],
+        )
+        .unwrap();
+
+        let rest = crate::commands::get_reminder_by_id(&conn, "rest-1").unwrap();
+        shown(&conn, "rest-1", "rest-run", now).unwrap();
+        respond(&conn, &rest, "rest-run", "completed", None, now).unwrap();
+        let rest_end = now + Duration::seconds(180);
+        let coordinated = finish(&conn, &rest, "rest-run", false, rest_end).unwrap();
+        assert!(coordinated.contains(&"eye-1".to_string()));
+        assert!(coordinated.contains(&"stand-1".to_string()));
+
+        let stand_next: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'stand-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stand_next, stamp(rest_end + Duration::minutes(15)));
+
+        // Now complete standing when rest is due in 2 minutes: rest gets buffered by 10m, eye_care is untouched.
+        let stand_start = rest_end + Duration::minutes(15);
+        conn.execute(
+            "UPDATE reminders SET next_trigger = ?1 WHERE id = 'rest-1'",
+            [stamp(stand_start + Duration::seconds(900) + Duration::minutes(2))],
+        )
+        .unwrap();
+        let eye_before: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .unwrap();
+        let stand = crate::commands::get_reminder_by_id(&conn, "stand-1").unwrap();
+        shown(&conn, "stand-1", "stand-run", stand_start).unwrap();
+        respond(&conn, &stand, "stand-run", "completed", None, stand_start).unwrap();
+        let stand_end = stand_start + Duration::seconds(900);
+        let stand_coordinated = finish(&conn, &stand, "stand-run", false, stand_end).unwrap();
+        assert_eq!(stand_coordinated, vec!["rest-1".to_string()]);
+        let rest_next: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'rest-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rest_next, stamp(stand_end + Duration::minutes(10)));
+        let eye_after: String = conn
+            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(eye_after, eye_before);
     }
 
     #[test]

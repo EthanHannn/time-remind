@@ -44,7 +44,7 @@
     "rest": {
       "label": "Recordatorio de descanso",
       "description": "Levántate y estírate por un momento.",
-      "shortMessage": "Levántate y muévete durante dos minutos.",
+      "shortMessage": "Levántate y muévete durante tres minutos.",
       "defaultName": "Recordatorio de descanso"
     },
     "eyeCare": {
@@ -63,7 +63,7 @@
   },
   "form": {
     "title": "Agregar recordatorio",
-    "subtitle": "Por defecto: agua cada 90 min; descanso de 5 min cada 60 min; pausa visual de 20 s.",
+    "subtitle": "Por defecto: agua cada 60 min; descanso de 3 min cada 50 min; pausa visual de 20 s cada 20 min.",
     "type": "Tipo",
     "customIcon": "Icono",
     "customIconStar": "Icono de estrella",

@@ -53,7 +53,7 @@ export type MascotStyle
 
 export type MascotGroup = 'cat' | 'shiba' | 'mecha'
 export type MascotState = 'drink' | 'rest' | 'eye_care' | 'snooze'
-export type PreviewReminderType = Exclude<MascotState, 'snooze'> | 'custom'
+export type PreviewReminderType = Exclude<MascotState, 'snooze'> | 'stand' | 'custom'
 
 export interface MascotOption {
   readonly id: MascotStyle

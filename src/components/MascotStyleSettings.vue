@@ -207,7 +207,7 @@ function closePreview() {
         <input v-model="model" :name="groupId" :value="option.id" :disabled="disabled" class="mascot-radio" type="radio">
         <span class="mascot-thumbnail">
           <img
-            :src="getMascotAsset(option.id, previewType === 'custom' ? option.previewState : previewType)"
+            :src="getMascotAsset(option.id, previewType === 'custom' ? option.previewState : previewType === 'stand' ? 'rest' : previewType)"
             alt=""
             class="mascot-image"
             width="112"

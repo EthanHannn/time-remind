@@ -109,11 +109,28 @@ const visual = computed(() => getLocalizedReminderVisual(reminderType.value, loc
 
 const breakCountdownLabel = computed(() => clock(breakRemainingSeconds.value, true))
 const displayActionTitle = computed(() => {
-  if (completed.value)
-    return t(reminderType.value === 'rest' ? 'notificationStatus.breakCompleted' : 'notificationStatus.actionCompleted')
+  if (completed.value) {
+    return t(
+      reminderType.value === 'rest'
+        ? 'notificationStatus.breakCompleted'
+        : reminderType.value === 'stand'
+          ? 'presets.standCompleted'
+          : 'notificationStatus.actionCompleted',
+    )
+  }
   if (breakMode.value && reminderType.value === 'rest' && actionTitleIsDefault.value)
     return t('notificationStatus.breakInProgress')
-  return actionTitle.value || t(reminderType.value === 'eye_care' ? 'notification.startEyeCare' : reminderType.value === 'rest' ? 'notification.startBreak' : 'ui.startAction')
+  if (breakMode.value && reminderType.value === 'stand' && actionTitleIsDefault.value)
+    return t('presets.standInProgress')
+  return actionTitle.value || t(
+    reminderType.value === 'eye_care'
+      ? 'notification.startEyeCare'
+      : reminderType.value === 'rest'
+        ? 'notification.startBreak'
+        : reminderType.value === 'stand'
+          ? 'presets.standActionTitle'
+          : 'ui.startAction',
+  )
 })
 
 const pendingLabel = computed(() => {
@@ -248,7 +265,7 @@ async function showPreview(request: NotificationPreviewRequest) {
   postponeOptions.value = buildPostponeOptions(request.settings.postponeOptions)
   name.value = visual.value.defaultName
   message.value = visual.value.shortMessage
-  actionEnabled.value = request.reminderType === 'rest' || request.reminderType === 'eye_care'
+  actionEnabled.value = request.reminderType === 'rest' || request.reminderType === 'eye_care' || request.reminderType === 'stand'
   actionDurationSeconds.value = visual.value.defaultActionDurationSeconds || 0
   actionTitle.value = ''
   actionTitleIsDefault.value = true
