@@ -55,7 +55,9 @@ describe('notification cancellation', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers()
-    mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+    mocks.invoke.mockReset().mockImplementation(async (command: string, args) => {
+      if (command === 'respond_reminder')
+        return args.holdNotification ? { remaining_seconds: 10 } : null
       return command === 'get_all_settings' ? { theme: 'light', notification_duration: '5' } : undefined
     })
     mocks.hide.mockReset().mockResolvedValue(undefined)
@@ -70,6 +72,210 @@ describe('notification cancellation', () => {
     wrapper.unmount()
     mocks.listeners.clear()
     vi.useRealTimers()
+  })
+
+  it('shows an action enabled after the prompt opened and trusts the backend duration', async () => {
+    emit('notification:show', { ...notification, queue_revision: 2, notification_id: 'edited', action_enabled: false, action_duration_seconds: 0 })
+    await flushPromises()
+    mocks.invoke.mockResolvedValueOnce({ remaining_seconds: 120, duration_seconds: 180 })
+    await wrapper.get('.complete-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.break-countdown').text()).toBe('02:00')
+    expect(wrapper.get('.countdown-fill').attributes('style')).toContain('scaleX(0.666')
+  })
+
+  it('closes instead of starting an obsolete action when the backend returns no progress', async () => {
+    mocks.invoke.mockResolvedValueOnce(null)
+    await wrapper.get('.complete-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.notification-shell').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(11000)
+    expect(mocks.invoke.mock.calls.some(([name]) => name === 'release_notification')).toBe(false)
+  })
+
+  it('resynchronizes an active countdown on wake without a prior lock and retries failed reads', async () => {
+    await wrapper.get('.complete-button').trigger('click')
+    await flushPromises()
+    let reads = 0
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command !== 'get_action_progress')
+        return
+      if (++reads === 1)
+        throw new Error('offline')
+      return { remaining_seconds: 7 }
+    })
+    vi.setSystemTime(Date.now() + 300000)
+    emit('system:resumed', { reason: 'wake' })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('feedback.failed')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(reads).toBe(2)
+    expect(wrapper.get('.break-countdown').text()).toBe('00:07')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(mocks.invoke.mock.calls.some(([name]) => name === 'release_notification')).toBe(false)
+  })
+
+  it('preserves the remaining prompt duration if the expired timer runs just before wake', async () => {
+    await vi.advanceTimersByTimeAsync(2000)
+    vi.setSystemTime(Date.now() + 60000)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(mocks.invoke.mock.calls.some(([name]) => name === 'respond_reminder')).toBe(false)
+    emit('system:resumed', { reason: 'wake', paused_seconds: 63 })
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(wrapper.find('.notification-shell').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.invoke).toHaveBeenCalledWith('respond_reminder', expect.objectContaining({ action: 'timeout' }))
+  })
+
+  it.each(['lock', 'hover', 'fullscreen'])('does not compensate a frozen %s prompt twice', async (cause) => {
+    const identity = { notification_id: notification.notification_id, reminder_id: notification.reminder_id }
+    await vi.advanceTimersByTimeAsync(2000)
+    if (cause === 'lock')
+      emit('system:paused')
+    if (cause === 'hover')
+      await wrapper.get('.notification-shell').trigger('mouseenter')
+    if (cause === 'fullscreen')
+      emit('notification:visibility', { ...identity, visible: false })
+    vi.setSystemTime(Date.now() + 60000)
+    emit('system:resumed', { reason: 'wake', paused_seconds: 60 })
+    if (cause === 'hover')
+      await wrapper.get('.notification-shell').trigger('mouseleave')
+    if (cause === 'fullscreen')
+      emit('notification:visibility', { ...identity, visible: true })
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(wrapper.find('.notification-shell').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.invoke).toHaveBeenCalledWith('respond_reminder', expect.objectContaining({ action: 'timeout' }))
+  })
+
+  it('cannot dismiss the next instance with the previous prompt’s late timer', async () => {
+    vi.setSystemTime(Date.now() + 60000)
+    await vi.advanceTimersByTimeAsync(5000)
+    emit('notification:show', { ...notification, notification_id: 'fresh', queue_revision: 2 })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocks.invoke.mock.calls.some(([name]) => name === 'respond_reminder')).toBe(false)
+    expect(wrapper.find('.notification-shell').exists()).toBe(true)
+  })
+
+  it('rejects progress from an earlier wake after another pause and resume', async () => {
+    await wrapper.get('.complete-button').trigger('click')
+    await flushPromises()
+    let finish!: (result: { remaining_seconds: number }) => void
+    mocks.invoke.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve
+    }))
+    emit('system:paused')
+    emit('system:resumed', { reason: 'unlocked' })
+    emit('system:paused')
+    mocks.invoke.mockResolvedValueOnce({ remaining_seconds: 4 })
+    emit('system:resumed', { reason: 'unlocked' })
+    await flushPromises()
+    finish({ remaining_seconds: 0 })
+    await flushPromises()
+    expect(wrapper.get('.break-countdown').text()).toBe('00:04')
+  })
+
+  it('recovers a hidden, paused action when the webview starts after delivery', async () => {
+    wrapper.unmount()
+    mocks.sound.mockClear()
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'get_current_notification')
+        return { ...notification, visible: false, system_paused: true, action_remaining_seconds: 6 }
+      if (command === 'get_action_progress')
+        return { remaining_seconds: 5 }
+      if (command === 'get_all_settings')
+        return { theme: 'light' }
+    })
+    wrapper = mount(NotificationApp)
+    await flushPromises()
+    expect(wrapper.get('.break-countdown').text()).toBe('00:06')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.get('.break-countdown').text()).toBe('00:06')
+    emit('system:resumed', { reason: 'unlocked' })
+    await flushPromises()
+    expect(wrapper.get('.break-countdown').text()).toBe('00:05')
+    expect(mocks.sound).not.toHaveBeenCalled()
+  })
+
+  it('does not restart the timeout or play sound twice for a late snapshot of the same prompt', async () => {
+    wrapper.unmount()
+    mocks.sound.mockClear()
+    let finish!: (result: typeof notification) => void
+    const original = mocks.invoke.getMockImplementation()!
+    mocks.invoke.mockImplementation((command: string, args) => command === 'get_current_notification'
+      ? new Promise((resolve) => { finish = resolve })
+      : original(command, args))
+    wrapper = mount(NotificationApp)
+    await flushPromises()
+    emit('notification:show', notification)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000)
+    finish(notification)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocks.sound).toHaveBeenCalledTimes(1)
+    expect(mocks.invoke).toHaveBeenCalledWith('respond_reminder', expect.objectContaining({ action: 'timeout' }))
+  })
+
+  it('retries a cold-start snapshot without losing live events or reviving a cancelled prompt', async () => {
+    wrapper.unmount()
+    mocks.sound.mockClear()
+    const original = mocks.invoke.getMockImplementation()!
+    let reads = 0
+    let finish!: (result: typeof notification) => void
+    mocks.invoke.mockImplementation(async (command: string, args) => {
+      if (command !== 'get_current_notification')
+        return original(command, args)
+      if (++reads === 1)
+        throw new Error('offline')
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    })
+    wrapper = mount(NotificationApp)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(reads).toBe(2)
+    emit('notification:queue-updated', { queue_revision: 2, current_reminder_id: null })
+    finish(notification)
+    await flushPromises()
+    expect(wrapper.find('.notification-shell').exists()).toBe(false)
+    expect(mocks.sound).not.toHaveBeenCalled()
+  })
+
+  it('recovers a prompt when a later queue revision arrives before the show event', async () => {
+    const next = { ...notification, notification_id: 'second', name: 'Second' }
+    mocks.invoke.mockResolvedValueOnce({ ...next, queue_revision: 3 })
+    emit('notification:queue-updated', { queue_revision: 3, current_notification_id: 'second', current_reminder_id: 'drink' })
+    emit('notification:show', { ...next, queue_revision: 2 })
+    await flushPromises()
+    expect(wrapper.get('.notification-title').text()).toBe('Second')
+    expect(mocks.sound).toHaveBeenCalledTimes(2)
+  })
+
+  it('preloads settings while idle without overwriting a newer prompt with the late response', async () => {
+    wrapper.unmount()
+    let finish!: (settings: Record<string, string>) => void
+    let loads = 0
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command !== 'get_all_settings')
+        return null
+      if (++loads === 1) {
+        return new Promise((resolve) => {
+          finish = resolve
+        })
+      }
+      return { theme: 'light', notification_appearance: 'illustrated' }
+    })
+    wrapper = mount(NotificationApp)
+    await flushPromises()
+    expect(loads).toBe(1)
+    emit('notification:show', notification)
+    await flushPromises()
+    finish({ theme: 'light', notification_appearance: 'minimal' })
+    await flushPromises()
+    expect(wrapper.find('.appearance-illustrated').exists()).toBe(true)
   })
 
   it('cancels a hidden notification without recording a timeout', async () => {
@@ -192,7 +398,7 @@ describe('notification cancellation', () => {
     mocks.invoke.mockImplementationOnce(() => new Promise((resolve) => {
       finish = resolve
     }))
-    emit('notification:show', { ...notification, queue_revision: 3 })
+    emit('notification:show', { ...notification, queue_revision: 3, notification_id: 'slow-settings' })
     emit('notification:queue-updated', { queue_revision: 2, current_reminder_id: null })
     emit('notification:queue-updated', { queue_revision: 4, current_reminder_id: null })
     finish({ theme: 'light', notification_duration: '5' })
@@ -292,16 +498,16 @@ describe('notification cancellation', () => {
   })
 
   it('shows the app name in the header tag for custom reminders while keeping built-in type labels', async () => {
-    emit('notification:show', { ...notification, queue_revision: 2, reminder_type: 'custom', name: 'Stand up' })
+    emit('notification:show', { ...notification, queue_revision: 2, notification_id: 'custom-1', reminder_type: 'custom', name: 'Stand up' })
     await flushPromises()
     expect(wrapper.get('.notification-tag').text()).toBe('common.appName')
-    emit('notification:show', { ...notification, queue_revision: 3, reminder_type: 'rest', name: 'Rest' })
+    emit('notification:show', { ...notification, queue_revision: 3, notification_id: 'rest-1', reminder_type: 'rest', name: 'Rest' })
     await flushPromises()
     expect(wrapper.get('.notification-tag').text()).toBe('Rest reminder')
   })
 
   it.each([true, false])('updates only the default rest title while counting (default: %s)', async (isDefault) => {
-    emit('notification:show', { ...notification, queue_revision: 2, reminder_type: 'rest', action_title: 'Custom rest', action_title_is_default: isDefault })
+    emit('notification:show', { ...notification, queue_revision: 2, notification_id: 'rest-2', reminder_type: 'rest', action_title: 'Custom rest', action_title_is_default: isDefault })
     await flushPromises()
     await wrapper.get('.complete-button').trigger('click')
     await flushPromises()
@@ -309,7 +515,7 @@ describe('notification cancellation', () => {
     await wrapper.get('.collapse-button').trigger('click')
     await flushPromises()
     expect(wrapper.get('.compact-title').text()).toBe(isDefault ? 'notificationStatus.breakInProgress' : 'Custom rest')
-    emit('notification:completed', { notification_id: 'instance-1', reminder_id: 'drink', visible: true })
+    emit('notification:completed', { notification_id: 'rest-2', reminder_id: 'drink', visible: true })
     await flushPromises()
     expect(wrapper.get('.compact-title').text()).toBe('notificationStatus.breakCompleted')
   })

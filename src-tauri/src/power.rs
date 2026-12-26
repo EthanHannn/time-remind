@@ -47,7 +47,10 @@ impl PowerMonitor {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.pause_state.lock().unwrap().is_some()
+        self.pause_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     /// 启动电源事件监听
@@ -73,20 +76,25 @@ impl PowerMonitor {
         });
     }
 
-    /// Called by both polling and notification dispatch, before any DB lock.
-    /// Holding the observation lock through compensation prevents another
-    /// scheduler from seeing a wake as handled before its schedule is repaired.
-    pub fn refresh(&self) {
-        let mut previous = self.last_observed.lock().unwrap();
+    /// 轮询、派发和弹窗响应都在拿数据库锁之前刷新，确保唤醒补偿完成后才能操作行动。
+    /// 补偿失败时保留上次观测时间，下一轮重试，避免把休眠误记为行动完成。
+    pub fn refresh(&self) -> bool {
+        let mut previous = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now();
         match power_transition(*previous, now, is_session_locked(), self.is_paused()) {
-            PowerTransition::Start(at) => start_pause(&self.app, &self.pause_state, "locked", at),
-            PowerTransition::Finish => finish_pause(&self.app, &self.pause_state, "unlocked", now),
+            PowerTransition::Start(at) => {
+                if !start_pause(&self.app, &self.pause_state, "locked", at) {
+                    return false;
+                }
+            }
+            PowerTransition::Finish => {
+                if !finish_pause(&self.app, &self.pause_state, "unlocked", now) {
+                    return false;
+                }
+            }
             PowerTransition::Wake(at) => {
                 if !compensate_pause(&self.app, at, now) {
-                    // Keep the original observation so the next refresh retries
-                    // the entire missed interval after a transient database failure.
-                    return;
+                    return false;
                 }
                 let payload = PowerStateChanged {
                     state: "resume".into(),
@@ -99,6 +107,7 @@ impl PowerMonitor {
             PowerTransition::None => {}
         }
         *previous = now;
+        true
     }
 
     /// 停止电源事件监听
@@ -136,17 +145,11 @@ fn start_pause(
     pause_state: &Arc<StdMutex<Option<SystemPause>>>,
     reason: &str,
     now: DateTime<Utc>,
-) {
+) -> bool {
     let db = app.state::<crate::db::Database>();
-    let conn = db.conn.lock().unwrap();
-    {
-        let mut state = pause_state.lock().unwrap();
-        if state.is_some() {
-            return;
-        }
-
-        *state = Some(SystemPause { paused_at: now });
-    }
+    let Ok(conn) = db.connection() else {
+        return false;
+    };
 
     if let Err(error) = conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -155,8 +158,10 @@ fn start_pause(
             now.format("%Y-%m-%dT%H:%M:%S").to_string(),
         ),
     ) {
-        crate::app_log::error(format!("记录锁屏暂停失败：{error}"));
+        crate::app_log::error(format!("记录锁屏暂停失败，将重试：{error}"));
+        return false;
     }
+    *pause_state.lock().unwrap_or_else(|e| e.into_inner()) = Some(SystemPause { paused_at: now });
     drop(conn);
 
     let payload = PowerStateChanged {
@@ -166,6 +171,7 @@ fn start_pause(
     };
     let _ = app.emit("power:state-changed", &payload);
     let _ = app.emit("system:paused", &payload);
+    true
 }
 
 fn finish_pause(
@@ -173,21 +179,21 @@ fn finish_pause(
     pause_state: &Arc<StdMutex<Option<SystemPause>>>,
     reason: &str,
     now: DateTime<Utc>,
-) {
+) -> bool {
     let pause = {
-        let state = pause_state.lock().unwrap();
+        let state = pause_state.lock().unwrap_or_else(|e| e.into_inner());
         state.clone()
     };
 
     let Some(pause) = pause else {
-        return;
+        return true;
     };
 
     let paused_seconds = (now - pause.paused_at).num_seconds().max(0);
     if !compensate_pause(app, pause.paused_at, now) {
-        return;
+        return false;
     }
-    pause_state.lock().unwrap().take();
+    pause_state.lock().unwrap_or_else(|e| e.into_inner()).take();
     let payload = PowerStateChanged {
         state: "resume".to_string(),
         reason: reason.to_string(),
@@ -195,11 +201,14 @@ fn finish_pause(
     };
     let _ = app.emit("power:state-changed", &payload);
     let _ = app.emit("system:resumed", &payload);
+    true
 }
 
 fn compensate_pause(app: &AppHandle, started_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     let db = app.state::<crate::db::Database>();
-    let conn = db.conn.lock().unwrap();
+    let Ok(conn) = db.connection() else {
+        return false;
+    };
     match crate::commands::compensate_system_pause(&conn, started_at, now) {
         Ok(()) => {
             let affected = conn

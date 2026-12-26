@@ -139,6 +139,7 @@ pub fn save_batch(conn: &mut Connection, settings: &HashMap<String, String>) -> 
     tx.commit().map_err(|e| e.to_string())
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub fn reconcile_autostart(
     desired: bool,
     read: impl Fn() -> Result<bool, String>,

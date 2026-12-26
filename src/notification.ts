@@ -1,7 +1,6 @@
 import { createApp } from 'vue'
 import NotificationApp from './NotificationApp.vue'
-import 'uno.css'
-import './assets/styles/base.css'
+import './assets/styles'
 
 createApp(NotificationApp, {
   preview: new URLSearchParams(window.location.search).get('preview') === 'true',

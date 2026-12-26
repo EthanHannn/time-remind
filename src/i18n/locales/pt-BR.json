@@ -144,7 +144,7 @@
     "importData": "Importar dados",
     "exportHint": "Os dados exportados podem ser usados para backup ou migração.",
     "replaceDescription": "Substitua lembretes, registros e configurações atuais para recuperação completa de backup.",
-    "mergeDescription": "Mantenha os dados atuais e mescle por ID de lembrete e chave de configuração.",
+    "mergeDescription": "Atualiza os lembretes e ajustes correspondentes com o backup. Mantém a pausa e o modo Não Perturbe temporário deste dispositivo.",
     "replaceRisk": "Um backup local é criado antes da importação.",
     "mergeRisk": "Um backup local também é criado antes da mesclagem.",
     "loadAutoStartFailed": "Falha ao ler o status de inicialização automática: {error}",

@@ -104,6 +104,22 @@ pub fn is_foreground_window_fullscreen() -> bool {
     false
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn is_desktop_class(class_name: &str) -> bool {
+    matches!(class_name, "Progman" | "WorkerW")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn bounds_cover_monitor(window: [i32; 4], client: [i32; 4], monitor: [i32; 4]) -> bool {
+    const TOLERANCE: i64 = 8;
+    [window, client].iter().all(|bounds| {
+        bounds
+            .iter()
+            .zip(monitor)
+            .all(|(edge, target)| (i64::from(*edge) - i64::from(target)).abs() <= TOLERANCE)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,19 +163,4 @@ mod tests {
             [i32::MAX; 4]
         ));
     }
-}
-#[cfg(any(target_os = "windows", test))]
-fn is_desktop_class(class_name: &str) -> bool {
-    matches!(class_name, "Progman" | "WorkerW")
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn bounds_cover_monitor(window: [i32; 4], client: [i32; 4], monitor: [i32; 4]) -> bool {
-    const TOLERANCE: i64 = 8;
-    [window, client].iter().all(|bounds| {
-        bounds
-            .iter()
-            .zip(monitor)
-            .all(|(edge, target)| (i64::from(*edge) - i64::from(target)).abs() <= TOLERANCE)
-    })
 }

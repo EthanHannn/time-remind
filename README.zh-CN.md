@@ -13,7 +13,7 @@ Time Remind 是一款基于 Tauri 2、Vue 3 与 Rust 构建的轻量级、本地
 ## 核心亮点
 
 - **双健康节奏预设与可选站立办公**：一键切换**科学标准模式**与**办公心流模式**；支持面向升降桌用户的可选**站立办公**提醒（默认关闭），并可在不丢失历史统计与自定义提醒的前提下**恢复默认提醒**。
-- **自动错峰与防打扰联动**：启动与重置时自动错开同倍周期（例如 60 分钟喝水与 20 分钟护眼）。完成休息（≥ 2 分钟）后会自动重置护眼计时，并将临近的站立提醒顺延 15 分钟；完成站立（≥ 5 分钟）后会将临近的休息提醒顺延 10 分钟。
+- **自动错峰与防打扰联动**。启动与重置时错开同倍周期的提醒。休息和站立达到联动条件后，会调整临近的提醒时间。
 - **9 位手绘陪伴角色与 3 套现代配色**：包含 3 位**毛绒猫咪**、3 位**软糯柴犬**和 3 位**Q版高达**（ZZ 高达、沙扎比、ν 高达），搭配**晨光杏桃**、**极光星曜**、**云境冰瓷**三套双模色板（支持**跟随角色**自动匹配，以及浅色/深色/跟随系统主题）。
 - **无闪烁流畅弹窗与实时预览**：提供**轻盈陪伴**、**系统简洁**、**插画陪伴**三种布局，支持平滑连续倒计时条、一键延后 5 分钟、收起计时，以及设置页内置的交互式**实时预览**。
 - **19 种语言与纯本地隐私**：应用界面与 Windows 安装向导均完整支持 19 种语言；所有提醒、设置、统计日志与备份均仅保存在本机。
@@ -27,8 +27,10 @@ Time Remind 是一款基于 Tauri 2、Vue 3 与 Rust 构建的轻量级、本地
 | **科学标准模式** | 每 20 分钟 · 远眺 20 秒 | 每 50 分钟 · 休息 3 分钟 | 每 60 分钟 | 每 60 分钟 · 站立 15 分钟 |
 | **办公心流模式** | 每 30 分钟 · 远眺 20 秒 | 每 60 分钟 · 休息 5 分钟 | 每 75 分钟 | 每 90 分钟 · 站立 20 分钟 |
 
-- **休息 → 护眼与站立联动**：完成一次休息（≥ 2 分钟）后，自动重置已启用的护眼倒计时，并将 15 分钟内即将触发的站立提醒往后顺延 15 分钟。
-- **站立 → 休息联动**：完成一次站立（≥ 5 分钟）后，自动将 10 分钟内即将触发的休息提醒往后顺延 10 分钟（不重置护眼）。
+- **休息联动**。休息行动设置为至少 2 分钟，完成后重置已启用的护眼计时，并让站立提醒距完成时刻至少 15 分钟。提前手动结束需实际休息满 20 秒。
+- **站立联动**。站立行动设置为至少 5 分钟，完成后让休息提醒距完成时刻至少 10 分钟。提前手动结束需实际站立满 60 秒，护眼计时保持不变。
+
+锁屏和休眠时间不计入有效时长。缓冲时间最多为目标提醒自身的间隔。例如，站立间隔为 60 分钟，休息完成时原定 5 分钟后站立，联动后改为 15 分钟后站立。
 
 ## 界面预览
 
@@ -57,7 +59,7 @@ Time Remind 是一款基于 Tauri 2、Vue 3 与 Rust 构建的轻量级、本地
 | 平台 | 当前状态 | 说明 |
 | :--- | :--- | :--- |
 | **Windows** | 已支持 / 已验证 | 当前正式发布目标，支持 Windows 10/11（`x64` 已验证；`ARM64` 预览）。 |
-| **macOS** | 社区预览，未验证 | 随发布提供 `.dmg` 与 `.app.zip` 预览包用于开源反馈；签名、公证、托盘、自启动、锁屏和全屏行为仍需实机验证。 |
+| **macOS** | 社区预览，未验证 | 预览包格式和架构以各版本附件为准。签名、公证、托盘、自启动、锁屏和全屏行为仍需实机验证。 |
 | **Linux** | 社区预览，未验证 | 随发布提供 `.deb` 与 `.AppImage` 预览包用于开源反馈；托盘兼容性与不同桌面环境差异仍需验证。 |
 
 Windows 是当前已验证发布平台。macOS 和 Linux 安装包属于社区预览，在完成平台能力降级与实机验证前，不视为完整支持。
@@ -89,9 +91,9 @@ Windows 是当前已验证发布平台。macOS 和 Linux 安装包属于社区�
 
 ## 安装
 
-前往 [最新 GitHub Release（`v0.1.14`）](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.14)（或查看 [全部版本](https://github.com/EthanHannn/time-remind/releases)），直接在发布说明顶部的 **Downloads** 表格中按系统和架构点击下载：
+前往 [最新 GitHub Release（`v0.1.15`）](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.15)（或查看 [全部版本](https://github.com/EthanHannn/time-remind/releases)），直接在发布说明顶部的 **Downloads** 表格中按系统和架构点击下载：
 
-- **Windows（已验证）**：`Time-Remind_0.1.14_windows_x64_nsis.exe`（另提供 `arm64` 预览包）
+- **Windows（已验证）**：`Time-Remind_0.1.15_windows_x64_nsis.exe`（另提供 `arm64` 预览包）
 - **macOS（社区预览）**：`.dmg` 或 `.app.zip`
 - **Linux（社区预览）**：`.deb` 或 `.AppImage`
 
@@ -136,8 +138,8 @@ pnpm tauri build --bundles deb,appimage
 
 本地构建预期产物：
 
-- Windows：`src-tauri/target/release/bundle/nsis/Time Remind_0.1.14_x64-setup.exe`
-- macOS：`src-tauri/target/release/bundle/macos/Time Remind.app`、`src-tauri/target/release/bundle/dmg/Time Remind_0.1.14_*.dmg`
+- Windows：`src-tauri/target/release/bundle/nsis/Time Remind_0.1.15_x64-setup.exe`
+- macOS：`src-tauri/target/release/bundle/macos/Time Remind.app`、`src-tauri/target/release/bundle/dmg/Time Remind_0.1.15_*.dmg`
 - Linux：`src-tauri/target/release/bundle/deb/*.deb`、`src-tauri/target/release/bundle/appimage/*.AppImage`
 
 当前只有 Windows NSIS 安装包属于已验证发布流程，macOS 和 Linux 产物属于社区预览构建目标。
@@ -145,8 +147,8 @@ pnpm tauri build --bundles deb,appimage
 发布规则：
 
 - `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、发布标签和 `CHANGELOG.md` 中的版本号必须一致。
-- 公开发布标签使用 `vMAJOR.MINOR.PATCH`，例如 `v0.1.14`。
-- 推送 `v*` 标签到 GitHub 会自动运行 [`.github/workflows/manual-release.yml`](.github/workflows/manual-release.yml)，完成跨平台构建、生成 `SHA256SUMS.txt`，并通过 [`scripts/release-downloads-table.mjs`](scripts/release-downloads-table.mjs) 在 Release 正文顶部自动写入直链下载表格。
+- 公开发布标签使用 `vMAJOR.MINOR.PATCH`，例如 `v0.1.15`。
+- 拉取请求与发布构建先运行 [项目检查](.github/workflows/checks.yml)。推送版本标签后，[发布流程](.github/workflows/manual-release.yml) 构建安装包、生成校验文件并更新下载表。流程成功后，Pages 根据公开附件重建中英文下载页。
 - 对外安装包名称必须包含产品名、版本号、平台、架构和安装包类型。
 - Windows 仍是已验证 stable 目标；macOS 和 Linux 产物在验证完成前保持标注为社区预览资产。
 - 不要在同一个正式标签下替换已发布安装包；如需修复，发布新的 PATCH 版本。
@@ -162,7 +164,7 @@ pnpm tauri build --bundles deb,appimage
 
 ## 已知限制
 
-- 当前版本为 `0.1.14 Beta`。
+- 当前版本为 `0.1.15 Beta`。
 - Windows 安装包暂未进行代码签名。
 - macOS 与 Linux 安装包属于社区预览资产：macOS 签名与公证尚未完成，Linux 托盘行为会受桌面环境影响，非 Windows 平台的锁屏检测、全屏检测、托盘行为和开机自启动仍需实机验证。
 - 本地自定义音频提示音、全屏遮罩模式尚未完成。

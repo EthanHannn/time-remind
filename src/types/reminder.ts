@@ -54,10 +54,9 @@ export interface UpdateReminderRequest {
   enabled?: boolean
 }
 
-/// 定时器 tick 事件
-export interface TimerTick {
-  reminder_id: string
+export interface ActionProgress {
   remaining_seconds: number
+  duration_seconds: number
 }
 
 export interface ReminderRuntime {

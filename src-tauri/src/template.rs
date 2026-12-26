@@ -183,7 +183,7 @@ pub fn sync(conn: &Connection, language: &str) -> rusqlite::Result<()> {
     drop(stmt);
     for id in ids {
         let reminder = crate::commands::get_reminder_by_id(conn, &id)
-            .map_err(|e| rusqlite::Error::InvalidParameterName(e))?;
+            .map_err(rusqlite::Error::InvalidParameterName)?;
         let fields = fields(&reminder);
         let mut text = values(&reminder);
         if let Some(translated) = copy(&id, &reminder.reminder_type, language) {

@@ -13,7 +13,7 @@ Time Remind is a lightweight, local-first desktop wellness reminder app built wi
 ## Highlights
 
 - **Ergonomic rhythm presets & optional standing desk**: Switch between **Scientific mode** and **Focus flow mode** in one click, toggle the optional **Standing desk** reminder for sit-stand desks, or restore built-in defaults without losing stats or custom reminders.
-- **Anti-interruption coordination**: Staggered startup scheduling prevents harmonic collisions (like 60m drink colliding with 20m eye care). Completing a rest break automatically resets eye-care timers and buffers nearby standing alerts; completing a standing session buffers nearby rest alerts.
+- **Staggered scheduling** spaces out reminders with overlapping intervals. Qualifying rest and standing sessions also adjust nearby reminders.
 - **9 hand-drawn companions & 3 modern palettes**: Pick from 3 Fluffy cats, 3 Cozy Shibas, and 3 Chunky mecha (ZZ Gundam, Sazabi, Nu Gundam), paired automatically or manually with **Daylight Peach**, **Aurora Indigo**, or **Cloud Porcelain** in light, dark, or system theme.
 - **Flicker-free popups & live preview**: Choose **Light companion**, **System simple**, or **Illustrated companion** with smooth continuous countdown bars, one-click 5-minute snooze, collapsible timers, and an interactive **Live preview** inside Settings.
 - **19 languages & local-only privacy**: Both the desktop app and Windows installer support 19 languages, with all reminders, settings, logs, and JSON backups stored strictly on your device.
@@ -27,8 +27,10 @@ Configure the active preset in **Settings → Reminders & sound** (switching mod
 | **Scientific mode** | Every 20 min · 20s look away | Every 50 min · 3 min break | Every 60 min | Every 60 min · 15 min stand |
 | **Focus flow mode** | Every 30 min · 20s look away | Every 60 min · 5 min break | Every 75 min | Every 90 min · 20 min stand |
 
-- **Rest → Eye care & Standing**: Completing a rest break (≥ 2 min) resets enabled eye-care timers and pushes any standing reminder due within 15 minutes back by 15 minutes.
-- **Standing → Rest**: Completing a standing session (≥ 5 min) pushes any rest reminder due within 10 minutes back by 10 minutes without resetting eye care.
+- **After a rest break** set to at least 2 minutes, enabled eye-care timers reset and the next standing reminder is set at least 15 minutes from completion. Ending early requires 20 seconds of active rest to trigger these changes.
+- **After a standing session** set to at least 5 minutes, the next rest reminder is set at least 10 minutes from completion. Ending early requires 60 seconds of active standing. Eye-care timers stay unchanged.
+
+Active time excludes screen locks and sleep. Each buffer is capped at the target reminder’s own interval. For example, if an hourly standing reminder is due in 5 minutes when a qualifying break ends, it moves to 15 minutes from now.
 
 ## Screenshots
 
@@ -57,7 +59,7 @@ Organized into 3 focused tabs (**Look & companion**, **Reminders & sound**, and 
 | Platform | Status | Notes |
 | :--- | :--- | :--- |
 | **Windows** | Supported and verified | Official release target for Windows 10/11 (`x64` verified; `ARM64` preview). |
-| **macOS** | Community preview, not verified | Published for open-source feedback (`.dmg` and `.app.zip`). Signing, notarization, tray, autostart, lock detection, and fullscreen behavior still need real-device validation. |
+| **macOS** | Community preview, not verified | Formats and architectures vary by release. Signing, notarization, tray, autostart, lock detection, and fullscreen behavior still need real-device validation. |
 | **Linux** | Community preview, not verified | Published for open-source feedback (`.deb` and `.AppImage`). Tray compatibility and desktop-environment behavior still need validation. |
 
 Windows is the current verified release platform. macOS and Linux packages are community previews and should not be treated as fully supported until platform capability fallback and real-device validation are complete.
@@ -89,9 +91,9 @@ Windows is the current verified release platform. macOS and Linux packages are c
 
 ## Install
 
-Open the [latest GitHub release (`v0.1.14`)](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.14) (or browse [all releases](https://github.com/EthanHannn/time-remind/releases)) and use the **Downloads** table at the top of the release notes to download directly for your OS and architecture:
+Open the [latest GitHub release (`v0.1.15`)](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.15) (or browse [all releases](https://github.com/EthanHannn/time-remind/releases)) and use the **Downloads** table at the top of the release notes to download directly for your OS and architecture:
 
-- **Windows (Verified)**: `Time-Remind_0.1.14_windows_x64_nsis.exe` (or `arm64` preview)
+- **Windows (Verified)**: `Time-Remind_0.1.15_windows_x64_nsis.exe` (or `arm64` preview)
 - **macOS (Community preview)**: `.dmg` or `.app.zip`
 - **Linux (Community preview)**: `.deb` or `.AppImage`
 
@@ -136,8 +138,8 @@ pnpm tauri build --bundles deb,appimage
 
 Expected local bundle outputs:
 
-- Windows: `src-tauri/target/release/bundle/nsis/Time Remind_0.1.14_x64-setup.exe`
-- macOS: `src-tauri/target/release/bundle/macos/Time Remind.app`, `src-tauri/target/release/bundle/dmg/Time Remind_0.1.14_*.dmg`
+- Windows: `src-tauri/target/release/bundle/nsis/Time Remind_0.1.15_x64-setup.exe`
+- macOS: `src-tauri/target/release/bundle/macos/Time Remind.app`, `src-tauri/target/release/bundle/dmg/Time Remind_0.1.15_*.dmg`
 - Linux: `src-tauri/target/release/bundle/deb/*.deb`, `src-tauri/target/release/bundle/appimage/*.AppImage`
 
 Only the Windows NSIS installer is currently part of the verified release flow. macOS and Linux outputs are community preview build targets.
@@ -145,8 +147,8 @@ Only the Windows NSIS installer is currently part of the verified release flow. 
 Release rules:
 
 - Version values in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, release tags, and `CHANGELOG.md` must match.
-- Public tags use `vMAJOR.MINOR.PATCH`, for example `v0.1.14`.
-- Pushing a `v*` tag to GitHub automatically runs [`.github/workflows/manual-release.yml`](.github/workflows/manual-release.yml), builds assets, generates `SHA256SUMS.txt`, and prepends the direct **Downloads** table to the release notes via [`scripts/release-downloads-table.mjs`](scripts/release-downloads-table.mjs).
+- Public tags use `vMAJOR.MINOR.PATCH`, for example `v0.1.15`.
+- Pull requests and release builds run [project checks](.github/workflows/checks.yml). A version tag triggers the [release workflow](.github/workflows/manual-release.yml) to build installers, generate checksums and update the download table. After a successful run, Pages rebuilds both download pages from published assets.
 - Public installer names must include product name, version, platform, architecture, and package type.
 - Windows remains the verified stable target; macOS and Linux outputs remain clearly marked as community preview assets until validation is complete.
 - Do not replace an already published stable installer under the same tag; publish a new patch version instead.
@@ -162,7 +164,7 @@ Use the export feature in **Settings → System & data** before reinstalling the
 
 ## Known Limitations
 
-- Current version is `0.1.14 Beta`.
+- Current version is `0.1.15 Beta`.
 - Windows installer is not code-signed yet.
 - macOS and Linux packages are community preview assets: macOS signing/notarization is not complete, Linux tray behavior varies by desktop environment, and non-Windows lock detection, fullscreen detection, tray behavior, and autostart still need real-device validation.
 - Local custom audio files and fullscreen overlay mode are not included yet.

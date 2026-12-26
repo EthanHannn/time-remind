@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { Language } from '../i18n'
-import type { ExportData, FrontendSettings, ImportMode, ReminderMode } from '../types/data'
-import type { PlatformCapabilities } from '../types/platform'
+import type { FrontendSettings, ReminderMode } from '../types/data'
 import type { Reminder } from '../types/reminder'
 import type { MascotStyle } from '../utils/mascotStyles'
 import type { NotificationAppearance } from '../utils/notificationAppearance'
@@ -9,11 +8,12 @@ import type { NotificationPaletteSetting } from '../utils/notificationPalette'
 import type { NotificationSoundPreset } from '../utils/notificationSound'
 import { invoke } from '@tauri-apps/api/core'
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart'
-import { confirm, open, save } from '@tauri-apps/plugin-dialog'
+import { confirm } from '@tauri-apps/plugin-dialog'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { exportData, importData, readTextFile, writeTextFile } from '../api/data'
-import { getPlatformCapabilities } from '../api/platform'
+import { useBackupTransfer } from '../composables/useBackupTransfer'
+import { useDndSettings } from '../composables/useDndSettings'
 import { useModalFocus } from '../composables/useModalFocus'
+import { usePlatformCapabilities } from '../composables/usePlatformCapabilities'
 import { useTheme } from '../composables/useTheme'
 import { loadLanguage, useI18n } from '../i18n'
 import { normalizeMascotStyle } from '../utils/mascotStyles'
@@ -62,55 +62,29 @@ const soundEnabled = ref(true)
 const soundPreset = ref<NotificationSoundPreset>('soft')
 const soundVolume = ref(60)
 const settingsLoaded = ref(false)
-const dndEnabled = ref(false)
-const dndStart = ref('22:00')
-const dndEnd = ref('08:00')
 const autoStart = ref(false)
 const autoStartLoading = ref(false)
 const silentStart = ref(false)
 const silentStartLoading = ref(false)
 const fullscreenDetectionEnabled = ref(true)
-const exporting = ref(false)
-const importing = ref(false)
 const message = ref('')
 const messageIsError = ref(false)
 const saveError = ref('')
 const loadFailed = ref(false)
-const importMode = ref<ImportMode>('replace')
-const platformCapabilities = shallowRef<PlatformCapabilities | null>(null)
-
-const platformCapabilitiesLoaded = computed(() => platformCapabilities.value !== null)
-const supportsAutostart = computed(() => platformCapabilities.value?.supportsAutostart ?? false)
-const supportsSilentStart = computed(() => platformCapabilities.value?.supportsSilentStart ?? false)
-const supportsFullscreenDetection = computed(() => platformCapabilities.value?.supportsFullscreenDetection ?? false)
-const supportsLockDetection = computed(() => platformCapabilities.value?.supportsLockDetection ?? false)
-const supportsTray = computed(() => platformCapabilities.value?.supportsTray ?? false)
-const platformStatusDescription = computed(() => {
-  if (!platformCapabilities.value) {
-    return t('settings.platformCapabilityLoading')
-  }
-
-  if (platformCapabilities.value.isVerifiedReleasePlatform) {
-    return t('settings.platformCapabilityVerified')
-  }
-
-  return t('settings.platformCapabilityLimited')
-})
+const {
+  platformError,
+  platformCapabilitiesLoaded,
+  platformStatusDescription,
+  supportsAutostart,
+  supportsSilentStart,
+  supportsFullscreenDetection,
+  supportsLockDetection,
+  supportsTray,
+  loadPlatformCapabilities,
+} = usePlatformCapabilities()
 const autoStartDisabled = computed(() => autoStartLoading.value || !supportsAutostart.value)
 const silentStartDisabled = computed(() => silentStartLoading.value || !supportsSilentStart.value)
 const fullscreenDetectionDisabled = computed(() => !supportsFullscreenDetection.value)
-
-const importModeDescription = computed(() => {
-  return importMode.value === 'replace'
-    ? t('settings.replaceDescription')
-    : t('settings.mergeDescription')
-})
-
-const importRiskLabel = computed(() => {
-  return importMode.value === 'replace'
-    ? t('settings.replaceRisk')
-    : t('settings.mergeRisk')
-})
 
 function buildFrontendSettings(): FrontendSettings {
   return {
@@ -138,6 +112,19 @@ const settingsWriter = createSettingsWriter(
   },
 )
 
+const { exporting, importing, importMode, importModeDescription, importRiskLabel, handleExport, handleImport } = useBackupTransfer({
+  settingsLoaded,
+  loadFailed,
+  flush: settingsWriter.flush,
+  reload: loadSettings,
+  notify: (text, error = false) => {
+    message.value = text
+    messageIsError.value = error
+  },
+})
+
+const { dndEnabled, dndStart, dndEnd, invalidStart, invalidEnd, loadDnd, discardInvalidTime } = useDndSettings(settingsLoaded, settingsWriter.enqueue)
+
 async function retrySave() {
   if (loadFailed.value) {
     await initializeSettings()
@@ -153,6 +140,8 @@ async function handleClose() {
   if (importing.value || exporting.value)
     return
   try {
+    discardInvalidTime()
+    await nextTick()
     await settingsWriter.flush()
     emit('close')
   }
@@ -178,9 +167,6 @@ async function loadSettings() {
   soundEnabled.value = true
   soundPreset.value = 'soft'
   soundVolume.value = 60
-  dndEnabled.value = false
-  dndStart.value = '22:00'
-  dndEnd.value = '08:00'
   autoStart.value = false
   silentStart.value = false
   fullscreenDetectionEnabled.value = true
@@ -229,15 +215,7 @@ async function loadSettings() {
       soundVolume.value = normalizeSoundVolume(Number(settings.sound_volume))
       hasFrontendSettingsInDb = true
     }
-    if (settings.dnd_enabled !== undefined) {
-      dndEnabled.value = settings.dnd_enabled === 'true'
-    }
-    if (settings.dnd_start) {
-      dndStart.value = settings.dnd_start
-    }
-    if (settings.dnd_end) {
-      dndEnd.value = settings.dnd_end
-    }
+    loadDnd(settings)
     if (settings.fullscreen_detection_enabled !== undefined) {
       fullscreenDetectionEnabled.value = settings.fullscreen_detection_enabled === 'true'
     }
@@ -250,7 +228,7 @@ async function loadSettings() {
     try {
       const reminders = await invoke<Reminder[]>('get_reminders')
       if (Array.isArray(reminders)) {
-        const stand = reminders.find(item => item.id === 'default-stand')
+        const stand = reminders.find(item => item.id === 'default-stand' && item.reminder_type === 'stand')
         standingEnabled.value = Boolean(stand?.enabled)
       }
     }
@@ -293,52 +271,9 @@ async function loadSettings() {
   return true
 }
 
-async function loadPlatformCapabilities() {
-  try {
-    const capabilities = await getPlatformCapabilities()
-    platformCapabilities.value = capabilities
-
-    if (!capabilities.supportsAutostart) {
-      autoStart.value = false
-      silentStart.value = false
-      await invoke('save_setting', { key: AUTO_START_SETTING_KEY, value: 'false' })
-      await invoke('save_setting', { key: 'silent_start', value: 'false' })
-    }
-
-    if (!capabilities.supportsFullscreenDetection) {
-      fullscreenDetectionEnabled.value = false
-      await invoke('save_setting', { key: 'fullscreen_detection_enabled', value: 'false' })
-    }
-  }
-  catch (err) {
-    platformCapabilities.value = {
-      platform: 'unknown',
-      isVerifiedReleasePlatform: false,
-      supportsFullscreenDetection: false,
-      supportsLockDetection: false,
-      supportsTray: false,
-      supportsAutostart: false,
-      supportsSilentStart: false,
-    }
-    autoStart.value = false
-    silentStart.value = false
-    fullscreenDetectionEnabled.value = false
-    await Promise.allSettled([
-      invoke('save_setting', { key: AUTO_START_SETTING_KEY, value: 'false' }),
-      invoke('save_setting', { key: 'silent_start', value: 'false' }),
-      invoke('save_setting', { key: 'fullscreen_detection_enabled', value: 'false' }),
-    ])
-    messageIsError.value = true
-    message.value = t('settings.platformCapabilityLoadFailed', { error: formatError(err) })
-    console.error('Failed to load platform capabilities:', err)
-  }
-}
-
 async function loadAutoStart() {
-  if (!supportsAutostart.value) {
-    autoStart.value = false
+  if (!supportsAutostart.value)
     return
-  }
 
   autoStartLoading.value = true
   try {
@@ -369,11 +304,15 @@ async function loadAutoStart() {
   }
 }
 
+async function refreshPlatform() {
+  await loadPlatformCapabilities()
+  await loadAutoStart()
+}
+
 async function initializeSettings() {
   if (!await loadSettings())
     return
-  await loadPlatformCapabilities()
-  await loadAutoStart()
+  await refreshPlatform()
   settingsLoaded.value = true
 }
 
@@ -421,12 +360,6 @@ watch(soundPreset, () => {
   testNotificationSound()
 })
 
-watch([dndEnabled, dndStart, dndEnd], () => {
-  if (!settingsLoaded.value)
-    return
-  settingsWriter.enqueue({ dnd_enabled: String(dndEnabled.value), dnd_start: dndStart.value, dnd_end: dndEnd.value })
-})
-
 watch(fullscreenDetectionEnabled, () => {
   if (!settingsLoaded.value || !supportsFullscreenDetection.value)
     return
@@ -434,11 +367,8 @@ watch(fullscreenDetectionEnabled, () => {
 })
 
 async function handleAutoStartChange() {
-  if (!supportsAutostart.value) {
-    autoStart.value = false
-    await invoke('save_setting', { key: AUTO_START_SETTING_KEY, value: 'false' })
+  if (!supportsAutostart.value)
     return
-  }
 
   autoStartLoading.value = true
   const previousAutoStart = !autoStart.value
@@ -499,100 +429,6 @@ async function handleSilentStartChange() {
   }
 }
 
-async function handleExport() {
-  if (exporting.value || importing.value)
-    return
-  exporting.value = true
-  message.value = ''
-  messageIsError.value = false
-  try {
-    await settingsWriter.flush()
-    const data = await exportData()
-    const json = JSON.stringify(data, null, 2)
-
-    const filePath = await save({
-      defaultPath: 'time-remind-backup.json',
-      filters: [
-        { name: 'JSON', extensions: ['json'] },
-      ],
-    })
-
-    if (filePath) {
-      await writeTextFile(filePath, json)
-      message.value = t('settings.exportSuccess')
-    }
-  }
-  catch (err) {
-    messageIsError.value = true
-    message.value = t('settings.exportFailed', { error: formatError(err) })
-    console.error('Export failed:', err)
-  }
-  finally {
-    exporting.value = false
-  }
-}
-
-async function handleImport() {
-  if (importing.value || exporting.value)
-    return
-  importing.value = true
-  message.value = ''
-  messageIsError.value = false
-  try {
-    await settingsWriter.flush()
-    const confirmed = await confirm(
-      importMode.value === 'replace'
-        ? t('settings.importConfirmReplace')
-        : t('settings.importConfirmMerge'),
-      {
-        title: t('settings.importConfirmTitle'),
-        okLabel: t('settings.importConfirmOk'),
-        cancelLabel: t('common.cancel'),
-      },
-    )
-
-    if (!confirmed) {
-      return
-    }
-
-    const filePath = await open({
-      multiple: false,
-      filters: [
-        { name: 'JSON', extensions: ['json'] },
-      ],
-    })
-
-    if (filePath) {
-      const content = await readTextFile(filePath)
-      const data = JSON.parse(content) as ExportData
-      settingsLoaded.value = false
-      const result = await importData(data, importMode.value)
-      localStorage.removeItem('app-settings')
-      if (importMode.value === 'replace')
-        localStorage.removeItem('app-language')
-      await loadSettings()
-      messageIsError.value = result.autostart_sync_failed
-      message.value = t('operations.importSummary', {
-        mode: t(result.mode === 'replace' ? 'settings.replaceImport' : 'settings.mergeImport'),
-        reminders: result.reminders_imported,
-        logs: result.logs_imported,
-        settings: result.settings_imported,
-        skipped: result.skipped_logs,
-        path: `\u2068${result.backup_path}\u2069`,
-      }) + (result.autostart_sync_failed ? ` ${t('operations.autostartSyncFailed')}` : '')
-    }
-  }
-  catch (err) {
-    messageIsError.value = true
-    message.value = t('settings.importFailed', { error: err instanceof SyntaxError ? t('operations.invalidBackup') : formatError(err) })
-    console.error('Import failed:', err)
-  }
-  finally {
-    settingsLoaded.value = !loadFailed.value
-    importing.value = false
-  }
-}
-
 async function handleSelectReminderMode(mode: ReminderMode) {
   if (presetBusy.value || reminderMode.value === mode)
     return
@@ -604,7 +440,7 @@ async function handleSelectReminderMode(mode: ReminderMode) {
   try {
     const reminders = await invoke<Reminder[]>('apply_reminder_mode', { mode })
     if (Array.isArray(reminders)) {
-      const stand = reminders.find(item => item.id === 'default-stand')
+      const stand = reminders.find(item => item.id === 'default-stand' && item.reminder_type === 'stand')
       standingEnabled.value = Boolean(stand?.enabled)
     }
     presetMessage.value = t('presets.modeAppliedSuccess')
@@ -658,7 +494,7 @@ async function handleResetDefaultReminders() {
   try {
     const reminders = await invoke<Reminder[]>('reset_default_reminders', { mode: reminderMode.value })
     if (Array.isArray(reminders)) {
-      const stand = reminders.find(item => item.id === 'default-stand')
+      const stand = reminders.find(item => item.id === 'default-stand' && item.reminder_type === 'stand')
       standingEnabled.value = Boolean(stand?.enabled)
     }
     presetMessage.value = t('presets.resetDefaultsSuccess')
@@ -918,14 +754,17 @@ async function handleResetDefaultReminders() {
               <div v-if="dndEnabled" class="time-range">
                 <div class="time-field">
                   <label class="time-label">{{ t('settings.startTime') }}</label>
-                  <input v-model="dndStart" :aria-label="t('settings.startTime')" class="setting-input" type="time">
+                  <input v-model="dndStart" :aria-invalid="invalidStart" :aria-label="t('settings.startTime')" class="setting-input" type="time">
                 </div>
                 <div class="time-field">
                   <label class="time-label">{{ t('settings.endTime') }}</label>
-                  <input v-model="dndEnd" :aria-label="t('settings.endTime')" class="setting-input" type="time">
+                  <input v-model="dndEnd" :aria-invalid="invalidEnd" :aria-label="t('settings.endTime')" class="setting-input" type="time">
                 </div>
               </div>
             </Transition>
+            <p v-if="dndEnabled && (invalidStart || invalidEnd)" class="message message-error" role="alert">
+              {{ t('operations.invalidSetting', { key: t(invalidStart ? 'settings.startTime' : 'settings.endTime') }) }}
+            </p>
           </section>
         </div>
 
@@ -944,6 +783,11 @@ async function handleResetDefaultReminders() {
               </h3>
             </div>
 
+            <p v-if="platformError" class="message message-error" role="alert">
+              {{ platformError }} <button type="button" @click="refreshPlatform">
+                {{ t('feedback.retry') }}
+              </button>
+            </p>
             <div class="setting-row language-row">
               <label class="setting-label" :for="`${fieldId}-language`">{{ t('settings.language') }}</label>
               <LanguageSelect :id="`${fieldId}-language`" v-model="language" class="language-select" />
@@ -1006,7 +850,7 @@ async function handleResetDefaultReminders() {
                 <span class="slider" />
               </label>
             </div>
-            <details class="platform-capability-card">
+            <details v-if="!platformError" class="platform-capability-card">
               <summary>{{ t('settings.platformCapabilities') }}</summary>
               <div class="setting-card-main">
                 <div class="setting-card-copy">

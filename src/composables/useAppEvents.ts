@@ -5,9 +5,8 @@ import { withTimeout } from '../utils/withTimeout'
 
 type Subscribe = <T>(name: EventName, callback: EventCallback<T>) => Promise<void>
 
-// Each connection attempt owns its listeners, including registrations that
-// resolve after a timeout, retry, or component unmount.
-export function useAppEvents(timeoutMessage: () => string) {
+// 每次连接单独管理订阅，超时、重连或卸载后才返回的监听器也会清理。
+export function useAppEvents(timeoutMessage: () => string, registerListener: typeof listen = listen) {
   let generation = 0
   let controller = new AbortController()
   const cleanups: UnlistenFn[] = []
@@ -24,7 +23,7 @@ export function useAppEvents(timeoutMessage: () => string) {
     controller = new AbortController()
     const attempt = generation
     const subscribe: Subscribe = async <T>(name: EventName, callback: EventCallback<T>) => {
-      const cleanup = await listen<T>(name, (event) => {
+      const cleanup = await registerListener<T>(name, (event) => {
         if (attempt === generation)
           callback(event)
       })

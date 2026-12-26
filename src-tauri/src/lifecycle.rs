@@ -16,6 +16,7 @@ fn stamp(time: DateTime<Utc>) -> String {
 #[derive(Debug, Serialize)]
 pub struct ActionProgress {
     pub remaining_seconds: i64,
+    pub duration_seconds: i64,
 }
 
 pub fn shown(
@@ -34,18 +35,23 @@ pub fn progress(
     notification_id: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<ActionProgress>, String> {
-    let deadline: Option<String> = conn
+    let (deadline, started): (Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT deadline FROM active_notifications WHERE notification_id = ?1",
+            "SELECT deadline, started_at FROM active_notifications WHERE notification_id = ?1",
             [notification_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
     deadline
-        .map(|deadline| {
-            let millis = (crate::settings::timestamp(&deadline)? - now).num_milliseconds();
+        .zip(started)
+        .map(|(deadline, started)| {
+            let deadline = crate::settings::timestamp(&deadline)?;
+            let millis = (deadline - now).num_milliseconds();
             Ok(ActionProgress {
                 remaining_seconds: ((millis + 999) / 1000).max(0),
+                duration_seconds: (deadline - crate::settings::timestamp(&started)?)
+                    .num_seconds()
+                    .max(0),
             })
         })
         .transpose()
@@ -367,7 +373,15 @@ pub fn interrupt_in_transaction(
 }
 
 pub fn extend_deadlines(conn: &Connection, seconds: i64) -> Result<(), String> {
-    conn.execute("UPDATE active_notifications SET deadline = strftime('%Y-%m-%dT%H:%M:%S', deadline, ?1 || ' seconds') WHERE deadline IS NOT NULL", [seconds.max(0)]).map_err(|e| e.to_string())?;
+    // 行动起点与截止时间同步顺延，手动结束时只计算有效行动时长，日志仍保留原始触发时间。
+    conn.execute(
+        "UPDATE active_notifications
+         SET started_at = strftime('%Y-%m-%dT%H:%M:%S', started_at, ?1 || ' seconds'),
+             deadline = strftime('%Y-%m-%dT%H:%M:%S', deadline, ?1 || ' seconds')
+         WHERE deadline IS NOT NULL",
+        [seconds.max(0)],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -539,7 +553,11 @@ mod tests {
         let reset = finish(&conn, &rest, "inst-short", true, now + Duration::seconds(5)).unwrap();
         assert!(reset.is_empty());
         let eye_next: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'eye-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(eye_next, stamp(now + Duration::minutes(1)));
 
@@ -551,17 +569,70 @@ mod tests {
         let reset = finish(&conn, &rest, "inst-full", false, finished_at).unwrap();
         assert_eq!(reset, vec!["eye-1".to_string()]);
         let eye_next: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'eye-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(eye_next, stamp(finished_at + Duration::minutes(20)));
         let disabled_eye_next: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-off'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'eye-off'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(disabled_eye_next, stamp(now + Duration::minutes(1)));
         let drink_next: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'drink-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'drink-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(drink_next, stamp(now + Duration::minutes(10)));
+    }
+
+    #[test]
+    fn manual_finish_excludes_locked_and_sleeping_time_from_coordination() {
+        let start = crate::settings::timestamp("2026-10-10T10:00:00").unwrap();
+        for (source, target, threshold) in [
+            ("default-rest", "default-eye-care", 20),
+            ("default-stand", "default-rest", 60),
+        ] {
+            for active_seconds in [threshold - 1, threshold] {
+                let db = Database::in_memory();
+                let mut conn = db.conn.lock().unwrap();
+                crate::initialize_default_reminders(&mut conn, "zh-CN").unwrap();
+                conn.execute(
+                    "UPDATE reminders SET enabled = 1, next_trigger = ?1",
+                    [stamp(start + Duration::minutes(2))],
+                )
+                .unwrap();
+                let reminder = crate::commands::get_reminder_by_id(&conn, source).unwrap();
+                shown(&conn, source, "instance", start).unwrap();
+                respond(&conn, &reminder, "instance", "completed", None, start).unwrap();
+                let paused_at = start + Duration::seconds(5);
+                let pause = Duration::minutes(10);
+                crate::commands::compensate_system_pause(&conn, paused_at, paused_at + pause)
+                    .unwrap();
+                let finish_at = start + pause + Duration::seconds(active_seconds);
+                let ids = finish(&conn, &reminder, "instance", true, finish_at).unwrap();
+                assert_eq!(
+                    ids.iter().any(|id| id == target),
+                    active_seconds >= threshold
+                );
+                let triggered_at: String = conn
+                    .query_row(
+                        "SELECT triggered_at FROM reminder_logs WHERE id = 'instance'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(triggered_at, stamp(start));
+            }
+        }
     }
 
     #[test]
@@ -594,7 +665,11 @@ mod tests {
         assert!(coordinated.contains(&"stand-1".to_string()));
 
         let stand_next: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'stand-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'stand-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(stand_next, stamp(rest_end + Duration::minutes(15)));
 
@@ -602,11 +677,17 @@ mod tests {
         let stand_start = rest_end + Duration::minutes(15);
         conn.execute(
             "UPDATE reminders SET next_trigger = ?1 WHERE id = 'rest-1'",
-            [stamp(stand_start + Duration::seconds(900) + Duration::minutes(2))],
+            [stamp(
+                stand_start + Duration::seconds(900) + Duration::minutes(2),
+            )],
         )
         .unwrap();
         let eye_before: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'eye-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         let stand = crate::commands::get_reminder_by_id(&conn, "stand-1").unwrap();
         shown(&conn, "stand-1", "stand-run", stand_start).unwrap();
@@ -615,11 +696,19 @@ mod tests {
         let stand_coordinated = finish(&conn, &stand, "stand-run", false, stand_end).unwrap();
         assert_eq!(stand_coordinated, vec!["rest-1".to_string()]);
         let rest_next: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'rest-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'rest-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(rest_next, stamp(stand_end + Duration::minutes(10)));
         let eye_after: String = conn
-            .query_row("SELECT next_trigger FROM reminders WHERE id = 'eye-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT next_trigger FROM reminders WHERE id = 'eye-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(eye_after, eye_before);
     }

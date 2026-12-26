@@ -144,7 +144,7 @@
     "importData": "Importar datos",
     "exportHint": "Los datos exportados se pueden utilizar para copias de seguridad o migración.",
     "replaceDescription": "Reemplace los recordatorios, registros y configuraciones actuales para una recuperación completa de la copia de seguridad.",
-    "mergeDescription": "Mantenga los datos actuales y combínelos mediante la identificación del recordatorio y la clave de configuración.",
+    "mergeDescription": "Actualiza recordatorios y ajustes coincidentes con la copia. Conserva la pausa y el modo No molestar temporal del dispositivo.",
     "replaceRisk": "Se crea una copia de seguridad local antes de la importación.",
     "mergeRisk": "También se crea una copia de seguridad local antes de la fusión.",
     "loadAutoStartFailed": "No se pudo leer el estado de inicio automático: {error}",

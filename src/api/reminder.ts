@@ -1,4 +1,4 @@
-import type { CreateReminderRequest, Reminder, ReminderOverview, UpdateReminderRequest } from '../types/reminder'
+import type { ActionProgress, CreateReminderRequest, Reminder, ReminderOverview, UpdateReminderRequest } from '../types/reminder'
 import { invoke } from '@tauri-apps/api/core'
 
 /// 获取所有提醒
@@ -27,7 +27,7 @@ export async function toggleReminder(id: string): Promise<Reminder> {
 }
 
 /// 记录提醒响应
-export async function respondReminder(reminderId: string, notificationId: string, action: string, holdNotification = false): Promise<void> {
+export async function respondReminder(reminderId: string, notificationId: string, action: string, holdNotification = false): Promise<ActionProgress | null> {
   return await invoke('respond_reminder', { reminderId, notificationId, action, holdNotification })
 }
 

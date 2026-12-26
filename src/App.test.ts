@@ -73,6 +73,38 @@ it('ends a stalled initial load with a retry and ignores the late response', asy
   wrapper.unmount()
 })
 
+it('shows a slow first overview and coalesces repeated queue snapshots', async () => {
+  vi.useFakeTimers()
+  mocks.overview.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(snapshot(false, 60)), 1500)))
+  const wrapper = render()
+  await flushPromises()
+  for (let i = 0; i < 20; i++) {
+    await vi.advanceTimersByTimeAsync(1000)
+    mocks.listeners['notification:queue-updated']({ payload: { queue_revision: 1, current_reminder_id: null, pending_count: 0 } })
+  }
+  await flushPromises()
+  expect(wrapper.get('.card').text()).toBe('false:60')
+  expect(mocks.overview.mock.calls.length).toBeLessThanOrEqual(2)
+  wrapper.unmount()
+})
+
+it('keeps the initial timeout effective under changing queue updates', async () => {
+  vi.useFakeTimers()
+  mocks.overview.mockImplementation(() => new Promise(() => {}))
+  const wrapper = render()
+  await flushPromises()
+  for (let revision = 0; revision < 16; revision++) {
+    mocks.listeners['notification:queue-updated']({ payload: { queue_revision: revision } })
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  expect(wrapper.get('[role="alert"]').text()).toContain('feedback.failed')
+  mocks.overview.mockResolvedValue(snapshot(false, 90))
+  await wrapper.get('[role="alert"] button').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.card').text()).toBe('false:90')
+  wrapper.unmount()
+})
+
 it('reports failed event registration and reconnects on retry', async () => {
   vi.mocked(listen).mockRejectedValueOnce('event connection failed')
   mocks.overview.mockResolvedValue(snapshot(false, 60))
@@ -117,13 +149,13 @@ it('cleans up listeners and loading timers when unmounted during startup', async
   vi.mocked(listen).mockImplementationOnce(() => new Promise((resolve) => {
     resolveLate = resolve
   }))
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < 4; i++)
     vi.mocked(listen).mockResolvedValueOnce(stopListener)
   const wrapper = render()
   await flushPromises()
   wrapper.unmount()
   await flushPromises()
-  expect(stopListener).toHaveBeenCalledTimes(5)
+  expect(stopListener).toHaveBeenCalledTimes(4)
   expect(vi.getTimerCount()).toBe(0)
   resolveLate(stopLateListener)
   await flushPromises()
@@ -181,18 +213,18 @@ it('keeps the enabled state when a toggle fails and reports the failure', async 
   expect(wrapper.find('.card').text()).toBe('false:60')
   wrapper.unmount()
 })
-it('freezes ticks during pause and updates on resume', async () => {
+it('preserves the frozen countdown during pause and updates on resume', async () => {
   mocks.overview.mockResolvedValue(snapshot(true, 300))
   const wrapper = render()
   await flushPromises()
   expect(wrapper.find('.global-status').text()).toBe('reminder.paused')
-  mocks.listeners['timer:tick']({ payload: { reminder_id: 'one', remaining_seconds: 0 } })
+  mocks.listeners['reminders:state']({ payload: { revision: 1, all_paused: true, countdowns: { one: 300 } } })
   await flushPromises()
   expect(wrapper.find('.card').text()).toBe('true:300')
   mocks.overview.mockResolvedValue(snapshot(false, 300))
   mocks.listeners['reminders:changed']({})
   await flushPromises()
-  mocks.listeners['timer:tick']({ payload: { reminder_id: 'one', remaining_seconds: 299 } })
+  mocks.listeners['reminders:state']({ payload: { revision: 2, all_paused: false, countdowns: { one: 299 } } })
   await flushPromises()
   expect(wrapper.find('.card').text()).toBe('false:299')
   wrapper.unmount()
@@ -213,12 +245,11 @@ it('ignores an older overview that resolves after a pause update', async () => {
   wrapper.unmount()
 })
 
-it('replaces a stale countdown with authoritative state and rejects older state and ticks', async () => {
+it('replaces a stale countdown with authoritative state and rejects older state', async () => {
   mocks.overview.mockResolvedValue(snapshot(false, 1))
   const wrapper = render()
   await flushPromises()
   mocks.listeners['reminders:state']({ payload: { revision: 3, all_paused: false, countdowns: { one: 0 }, states: { one: { state: 'notifying' } } } })
-  mocks.listeners['timer:tick']({ payload: { reminder_id: 'one', remaining_seconds: 1 } })
   mocks.listeners['reminders:state']({ payload: { revision: 2, all_paused: false, countdowns: { one: 1 } } })
   await flushPromises()
   expect(wrapper.find('.card').text()).toBe('false:0')

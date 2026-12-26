@@ -144,7 +144,7 @@
     "importData": "Impor data",
     "exportHint": "Data yang diekspor dapat digunakan untuk pencadangan atau migrasi.",
     "replaceDescription": "Ganti pengingat, log, dan pengaturan saat ini untuk pemulihan cadangan penuh.",
-    "mergeDescription": "Simpan data terkini dan gabungkan berdasarkan id pengingat dan kunci pengaturan.",
+    "mergeDescription": "Perbarui pengingat dan pengaturan yang cocok dari cadangan. Status jeda dan mode Jangan Ganggu sementara di perangkat ini dipertahankan.",
     "replaceRisk": "Cadangan lokal dibuat sebelum impor.",
     "mergeRisk": "Cadangan lokal juga dibuat sebelum penggabungan.",
     "loadAutoStartFailed": "Gagal membaca status mulai otomatis: {error}",

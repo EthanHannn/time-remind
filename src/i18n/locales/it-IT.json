@@ -144,7 +144,7 @@
     "importData": "Importa dati",
     "exportHint": "I dati esportati possono essere utilizzati per il backup o la migrazione.",
     "replaceDescription": "Sostituisci i promemoria, i registri e le impostazioni correnti per il ripristino completo del backup.",
-    "mergeDescription": "Conserva i dati correnti e uniscili tramite ID promemoria e chiave di impostazione.",
+    "mergeDescription": "Aggiorna i promemoria e le impostazioni corrispondenti dal backup. Mantiene la pausa e la modalità Non disturbare temporanea del dispositivo.",
     "replaceRisk": "Prima dell'importazione viene creato un backup locale.",
     "mergeRisk": "Prima dell'unione viene creato anche un backup locale.",
     "loadAutoStartFailed": "Impossibile leggere lo stato di avvio automatico: {error}",

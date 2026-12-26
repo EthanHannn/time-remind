@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.15 Beta - 2026-12-26
+
+### Fixed
+
+- Changing the type of a built-in reminder now preserves its history and custom settings across mode changes, resets and backup restores. Editing text keeps the scheduled time.
+- Merging a backup keeps the current device’s pause and temporary Do Not Disturb state. Restoring a backup in replacement mode uses the saved state.
+- A busy database stays in place. Failed deletions roll back together with history and active sessions. Automatic backup cleanup leaves manual exports untouched.
+- Notifications recover the current session at startup, follow the active countdown after edits and resynchronize after waking. Locked and sleeping time no longer counts toward early completion thresholds.
+- Opening Settings preserves preferences from other platforms. Incomplete Do Not Disturb times no longer block closing Settings after the feature is turned off.
+
+### Improved
+
+- The main window combines overlapping refresh requests and avoids repeated empty-queue updates. Tray icons refresh only when their state changes.
+- Streak statistics read completed history in one pass. Release checks now run before packaging, and the website refreshes download links from published assets.
+- Updated the macOS ARM64 build environment and removed a duplicate macOS window effect dependency.
+
+### Verification
+
+- 133 frontend and release-script tests and 101 Rust tests passed locally on macOS ARM64.
+
 ## 0.1.14 Beta - 2026-11-30
 
 ### Added

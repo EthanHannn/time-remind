@@ -11,6 +11,7 @@ pub mod power;
 mod preview;
 mod scheduler;
 mod settings;
+mod statistics;
 mod template;
 
 use chrono::{NaiveDateTime, Utc};
@@ -52,6 +53,7 @@ use power::PowerMonitor;
 use scheduler::Scheduler;
 
 const TRAY_ID: &str = "main-tray";
+#[cfg(target_os = "windows")]
 const AUTO_START_KEY: &str = "auto_start";
 const LAST_BOOT_MARKER_KEY: &str = "last_boot_marker";
 
@@ -484,6 +486,31 @@ fn installer_language_marker(app: &AppHandle) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+// 此时无法从数据库读取用户偏好，使用安装或系统语言。
+fn database_error_message(language: &str) -> &'static str {
+    match language {
+        "zh-CN" => "无法打开提醒数据库。请关闭占用数据库的程序，检查目录权限和磁盘空间，然后重新启动应用。",
+        "zh-TW" => "無法開啟提醒資料庫。請關閉占用資料庫的程式，檢查目錄權限和磁碟空間，然後重新啟動應用程式。",
+        "ja-JP" => "リマインダーのデータベースを開けません。使用中の他のプログラムを閉じ、フォルダーのアクセス権とディスクの空き容量を確認してから、アプリを再起動してください。",
+        "ko-KR" => "알림 데이터베이스를 열 수 없습니다. 사용 중인 다른 프로그램을 닫고 폴더 권한과 디스크 여유 공간을 확인한 후 앱을 다시 시작하세요.",
+        "fr-FR" => "Impossible d’ouvrir la base de rappels. Fermez les programmes qui l’utilisent, vérifiez les droits d’accès au dossier et l’espace disque, puis relancez l’application.",
+        "de-DE" => "Die Erinnerungsdatenbank lässt sich nicht öffnen. Schließen Sie andere Programme, die darauf zugreifen, prüfen Sie Ordnerrechte und Speicherplatz und starten Sie die App erneut.",
+        "vi-VN" => "Không thể mở cơ sở dữ liệu lời nhắc. Hãy đóng các chương trình đang sử dụng cơ sở dữ liệu, kiểm tra quyền thư mục và dung lượng ổ đĩa rồi khởi động lại ứng dụng.",
+        "th-TH" => "เปิดฐานข้อมูลการเตือนความจำไม่ได้ โปรดปิดโปรแกรมที่ใช้งานฐานข้อมูล ตรวจสอบสิทธิ์ของโฟลเดอร์และพื้นที่ว่างในดิสก์ แล้วเปิดแอปใหม่",
+        "ms-MY" => "Pangkalan data peringatan tidak dapat dibuka. Tutup program yang menggunakannya, semak kebenaran folder dan ruang cakera, kemudian mulakan semula aplikasi.",
+        "km-KH" => "មិនអាចបើកមូលដ្ឋានទិន្នន័យរំលឹកបានទេ។ បិទកម្មវិធីដែលកំពុងប្រើវា ពិនិត្យសិទ្ធិថត និងទំហំថាសទំនេរ រួចបើកកម្មវិធីឡើងវិញ។",
+        "es-ES" => "No se puede abrir la base de datos de recordatorios. Cierra los programas que la usan, comprueba los permisos de la carpeta y el espacio en disco y reinicia la aplicación.",
+        "pt-BR" => "Não foi possível abrir o banco de dados de lembretes. Feche os programas que o utilizam, verifique as permissões da pasta e o espaço em disco e reinicie o aplicativo.",
+        "id-ID" => "Basis data pengingat tidak dapat dibuka. Tutup program yang menggunakannya, periksa izin folder dan ruang disk, lalu mulai ulang aplikasi.",
+        "it-IT" => "Impossibile aprire il database dei promemoria. Chiudi i programmi che lo utilizzano, verifica i permessi della cartella e lo spazio su disco, quindi riavvia l’app.",
+        "ru-RU" => "Не удалось открыть базу напоминаний. Закройте программы, которые её используют, проверьте права доступа к папке и свободное место на диске и перезапустите приложение.",
+        "tr-TR" => "Hatırlatıcı veritabanı açılamadı. Veritabanını kullanan programları kapatın, klasör izinlerini ve boş disk alanını kontrol edip uygulamayı yeniden başlatın.",
+        "ar" => "تعذّر فتح قاعدة بيانات التذكيرات. أغلق البرامج التي تستخدمها وتحقّق من أذونات المجلد والمساحة المتاحة على القرص، ثم أعد تشغيل التطبيق.",
+        "hi-IN" => "रिमाइंडर डेटाबेस नहीं खुल सका। इसका उपयोग कर रहे प्रोग्राम बंद करें, फ़ोल्डर की अनुमतियाँ और डिस्क में खाली जगह जाँचें और फिर ऐप दोबारा शुरू करें।",
+        _ => "Could not open the reminder database. Close other programs using it, check folder permissions and free disk space, then restart the app.",
+    }
+}
+
 fn default_template_language(app: &AppHandle) -> &'static str {
     if let Some(language) = installer_language_marker(app) {
         return match_template_language(&language);
@@ -575,13 +602,15 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
             stand_name: "Travail debout",
             stand_message: "Relevez votre bureau pour travailler debout et éviter de rester assis.",
             stand_action_title: "Passer debout",
-            stand_action_message: "Un rappel vous indiquera quand vous rasseoir après le compte à rebours.",
+            stand_action_message:
+                "Un rappel vous indiquera quand vous rasseoir après le compte à rebours.",
         },
         "de-DE" => ReminderTemplateText {
             drink_name: "Trinkerinnerung",
             drink_message: "Trinken Sie etwas Wasser und entspannen Sie sich.",
             rest_name: "Pausenerinnerung",
-            rest_message: "Stehen Sie auf, dehnen Sie sich und treten Sie kurz vom Bildschirm zurück.",
+            rest_message:
+                "Stehen Sie auf, dehnen Sie sich und treten Sie kurz vom Bildschirm zurück.",
             rest_action_title: "Pause starten",
             rest_action_message: "Die nächste Runde beginnt nach dem Countdown.",
             eye_name: "Augenpause",
@@ -589,7 +618,8 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
             eye_action_title: "Augenpause",
             eye_action_message: "Lassen Sie Ihre Augen in die Ferne schauen.",
             stand_name: "Steharbeit",
-            stand_message: "Fahren Sie den Schreibtisch hoch und arbeiten Sie eine Weile im Stehen.",
+            stand_message:
+                "Fahren Sie den Schreibtisch hoch und arbeiten Sie eine Weile im Stehen.",
             stand_action_title: "Jetzt stehen",
             stand_action_message: "Nach dem Countdown können Sie sich wieder hinsetzen.",
         },
@@ -637,7 +667,8 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
             eye_action_title: "Peringatan mata",
             eye_action_message: "Biarkan mata memandang jauh.",
             stand_name: "Kerja berdiri",
-            stand_message: "Naikkan meja dan bekerja sambil berdiri untuk elakkan duduk terlalu lama.",
+            stand_message:
+                "Naikkan meja dan bekerja sambil berdiri untuk elakkan duduk terlalu lama.",
             stand_action_title: "Mula berdiri",
             stand_action_message: "Anda akan diingatkan untuk duduk semula selepas kiraan tamat.",
         },
@@ -669,9 +700,11 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
             eye_action_title: "Descanso visual",
             eye_action_message: "Mira a unos 6 metros de distancia durante 20 segundos.",
             stand_name: "Trabajar de pie",
-            stand_message: "Sube el escritorio y trabaja de pie para evitar estar sentado demasiado tiempo.",
+            stand_message:
+                "Sube el escritorio y trabaja de pie para evitar estar sentado demasiado tiempo.",
             stand_action_title: "Empezar de pie",
-            stand_action_message: "Te avisaremos para volver a sentarte al terminar la cuenta atrás.",
+            stand_action_message:
+                "Te avisaremos para volver a sentarte al terminar la cuenta atrás.",
         },
         "pt-BR" => ReminderTemplateText {
             drink_name: "Lembrete de água",
@@ -685,9 +718,11 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
             eye_action_title: "Descanso visual",
             eye_action_message: "Olhe a 6 metros de distância por 20 segundos.",
             stand_name: "Trabalhar em pé",
-            stand_message: "Eleve a mesa e trabalhe em pé para evitar ficar sentado por muito tempo.",
+            stand_message:
+                "Eleve a mesa e trabalhe em pé para evitar ficar sentado por muito tempo.",
             stand_action_title: "Ficar em pé",
-            stand_action_message: "Você pode se sentar novamente quando a contagem regressiva terminar.",
+            stand_action_message:
+                "Você pode se sentar novamente quando a contagem regressiva terminar.",
         },
         "id-ID" => ReminderTemplateText {
             drink_name: "Pengingat minum air",
@@ -703,7 +738,8 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
             stand_name: "Bekerja berdiri",
             stand_message: "Naikkan meja dan bekerja sambil berdiri agar tidak terlalu lama duduk.",
             stand_action_title: "Mulai berdiri",
-            stand_action_message: "Anda akan diingatkan untuk duduk kembali setelah hitung mundur selesai.",
+            stand_action_message:
+                "Anda akan diingatkan untuk duduk kembali setelah hitung mundur selesai.",
         },
         "it-IT" => ReminderTemplateText {
             drink_name: "Promemoria per bere",
@@ -717,7 +753,8 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
             eye_action_title: "Promemoria per la cura degli occhi",
             eye_action_message: "Guarda a circa 6 metri di distanza per 20 secondi.",
             stand_name: "Lavoro in piedi",
-            stand_message: "Alza la scrivania e lavora in piedi per evitare di restare seduto a lungo.",
+            stand_message:
+                "Alza la scrivania e lavora in piedi per evitare di restare seduto a lungo.",
             stand_action_title: "Alzati ora",
             stand_action_message: "Potrai sederti di nuovo al termine del conto alla rovescia.",
         },
@@ -813,31 +850,64 @@ fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> 
     Some(window)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TrayVisualState {
     Idle,
     Alert,
     Muted,
 }
 
+// 编译期解码三种图标，常驻时仅在显示状态变化后提交原生更新。
+impl TrayVisualState {
+    fn icon(self) -> Image<'static> {
+        match self {
+            Self::Idle => tauri::include_image!("./icons/tray-idle.png"),
+            Self::Alert => tauri::include_image!("./icons/tray-alert.png"),
+            Self::Muted => tauri::include_image!("./icons/tray-muted.png"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct TrayUpdates(std::sync::Mutex<Option<TrayVisualState>>);
+
+impl TrayUpdates {
+    fn request(&self, state: TrayVisualState) -> bool {
+        self.0.lock().unwrap().replace(state) != Some(state)
+    }
+
+    fn retry(&self, state: TrayVisualState) {
+        let mut current = self.0.lock().unwrap();
+        if *current == Some(state) {
+            *current = None;
+        }
+    }
+}
+
 pub(crate) fn set_tray_visual_state<R: Runtime>(app: &AppHandle<R>, state: TrayVisualState) {
-    // TrayIcon::set_icon waits for the UI thread when called from a worker.
-    // Scheduler callers can hold the DB lock, while startup/IPC on the UI
-    // thread needs that same lock. Queue the whole update without waiting so
-    // the worker can release its locks before the UI processes the update.
+    let Some(updates) = app.try_state::<TrayUpdates>() else {
+        return;
+    };
+    if !updates.request(state) {
+        return;
+    }
+    // 原生调用只在主线程执行，后台调度器不能持有数据库锁等待主线程。
     let handle = app.clone();
     if let Err(error) = app.run_on_main_thread(move || {
+        let updates = handle.state::<TrayUpdates>();
+        if *updates.0.lock().unwrap() != Some(state) {
+            return;
+        }
         let Some(tray) = handle.tray_by_id(TRAY_ID) else {
+            updates.retry(state);
             return;
         };
-        let icon_bytes = match state {
-            TrayVisualState::Idle => include_bytes!("../icons/tray-idle.png").as_slice(),
-            TrayVisualState::Alert => include_bytes!("../icons/tray-alert.png").as_slice(),
-            TrayVisualState::Muted => include_bytes!("../icons/tray-muted.png").as_slice(),
-        };
-        if let Ok(icon) = Image::from_bytes(icon_bytes) {
-            let _ = tray.set_icon(Some(icon));
+        if let Err(error) = tray.set_icon(Some(state.icon())) {
+            updates.retry(state);
+            app_log::warn(format!("更新托盘图标失败：{error}"));
         }
     }) {
+        updates.retry(state);
         app_log::warn(format!("调度托盘图标更新失败：{error}"));
     }
 }
@@ -1052,12 +1122,11 @@ fn reset_enabled_reminder_schedule(db: &Database) {
         Err(_) => return,
     };
 
-    let reminders: Vec<(String, String, i64)> = match stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-    {
-        Ok(rows) => rows.filter_map(Result::ok).collect(),
-        Err(_) => return,
-    };
+    let reminders: Vec<(String, String, i64)> =
+        match stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))) {
+            Ok(rows) => rows.filter_map(Result::ok).collect(),
+            Err(_) => return,
+        };
     let schedule_entries: Vec<(&str, &str, i64)> = reminders
         .iter()
         .map(|(id, rtype, interval)| (id.as_str(), rtype.as_str(), *interval))
@@ -1232,7 +1301,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--autostart".into()]),
+            Some(vec!["--autostart"]),
         ))
         .setup(move |app| {
             app_log::init(app.handle());
@@ -1247,9 +1316,26 @@ pub fn run() {
             }
 
             // 初始化数据库
-            let db = Database::init(app.handle()).expect("failed to init database");
-            lifecycle::interrupt(&db.conn.lock().unwrap(), None, Utc::now())
-                .expect("failed to reconcile interrupted actions");
+            let db = match Database::init(app.handle()).and_then(|db| {
+                let conn = db.connection()?;
+                lifecycle::interrupt(&conn, None, Utc::now())?;
+                drop(conn);
+                Ok(db)
+            }) {
+                Ok(db) => db,
+                Err(err) => {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    app_log::error(format!("数据库初始化失败：{err}"));
+                    let handle = app.handle().clone();
+                    let message = database_error_message(default_template_language(&handle));
+                    app.dialog()
+                        .message(message)
+                        .title("Time Remind")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
             insert_default_reminders(app.handle(), &db);
             #[cfg(target_os = "windows")]
             installer::apply_startup_options(app.handle(), &db);
@@ -1327,45 +1413,32 @@ pub fn run() {
                             }
                         }
                     }
-                    "pause_all" => {
+                    "pause_all" | "resume_all" | "dnd_30" | "dnd_60" => {
+                        // 托盘和主窗口共用同一套暂停、清队列及刷新逻辑。
                         let db = app.state::<Database>();
-                        let conn = db.conn.lock().unwrap();
-                        let _ = commands::pause_all_reminders(&conn);
                         let scheduler = app.state::<Scheduler>();
-                        let _ = scheduler.clear_all_active(&conn);
-                        drop(conn);
-                        let _ = app.emit("reminders:changed", ());
-                        set_tray_visual_state(app, TrayVisualState::Muted);
-                    }
-                    "resume_all" => {
-                        let db = app.state::<Database>();
-                        let conn = db.conn.lock().unwrap();
-                        let _ = commands::resume_all_reminders(&conn);
-                        drop(conn);
-                        let _ = app.emit("reminders:changed", ());
-                        set_tray_visual_state(app, TrayVisualState::Idle);
-                    }
-                    "dnd_30" | "dnd_60" => {
-                        let minutes: i64 = if event.id.as_ref() == "dnd_30" {
-                            30
-                        } else {
-                            60
+                        let result = match event.id.as_ref() {
+                            "dnd_30" => commands::set_temp_dnd(app.clone(), db, scheduler, 30),
+                            "dnd_60" => commands::set_temp_dnd(app.clone(), db, scheduler, 60),
+                            id => commands::toggle_all_reminders(
+                                app.clone(),
+                                db,
+                                scheduler,
+                                id == "resume_all",
+                            ),
                         };
-                        let db = app.state::<Database>();
-                        let conn = db.conn.lock().unwrap();
-                        let result = commands::start_temp_dnd(&conn, minutes);
-
-                        if result.is_ok() {
-                            let scheduler = app.state::<Scheduler>();
-                            let _ = scheduler.clear_all_active(&conn);
-                            let _ = app.emit("reminders:changed", ());
-                            set_tray_visual_state(app, TrayVisualState::Muted);
+                        if let Err(error) = result {
+                            app_log::error(format!("操作托盘提醒失败：{error}"));
                         }
-                        drop(conn);
                     }
                     "quit" => {
                         let db = app.state::<Database>();
-                        let _ = lifecycle::interrupt(&db.conn.lock().unwrap(), None, Utc::now());
+                        if let Err(error) = db
+                            .connection()
+                            .and_then(|conn| lifecycle::interrupt(&conn, None, Utc::now()))
+                        {
+                            app_log::error(format!("退出时中断提醒失败：{error}"));
+                        }
                         app.exit(0);
                     }
                     _ => {}
@@ -1382,6 +1455,8 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
+            app.manage(TrayUpdates::default());
 
             // 静默启动：仅开机自启且用户开启静默启动时，不显示主窗口
             let is_autostart = std::env::args().any(|a| a == "--autostart");
@@ -1441,12 +1516,13 @@ pub fn run() {
             commands::respond_reminder,
             commands::postpone_reminder,
             scheduler::resize_notification_window,
+            scheduler::get_current_notification,
             commands::release_notification,
             commands::get_action_progress,
-            commands::get_daily_stats,
-            commands::get_statistics,
-            commands::get_trend_stats,
-            commands::get_streak_stats,
+            statistics::get_daily_stats,
+            statistics::get_statistics,
+            statistics::get_trend_stats,
+            statistics::get_streak_stats,
             commands::cleanup_old_logs,
             commands::save_setting,
             commands::save_settings,
@@ -1473,6 +1549,22 @@ mod tests {
     use super::should_use_xwayland_fallback;
     use super::{reconcile_schedule_for_boot, Database, LAST_BOOT_MARKER_KEY};
     use chrono::{Duration, NaiveDateTime, Utc};
+
+    #[test]
+    fn tray_updates_are_deduplicated_and_retry_failed_states() {
+        use super::TrayVisualState::*;
+        let updates = super::TrayUpdates::default();
+        assert_eq!((0..60).filter(|_| updates.request(Idle)).count(), 1);
+        assert!(updates.request(Alert));
+        assert!(updates.request(Muted));
+        updates.retry(Alert);
+        assert!(!updates.request(Muted));
+        updates.retry(Muted);
+        assert!(updates.request(Muted));
+        for state in [Idle, Alert, Muted] {
+            assert!(state.icon().width() > 0);
+        }
+    }
 
     #[test]
     fn default_reminders_use_staggered_scientific_schedule() {
@@ -1533,7 +1625,12 @@ mod tests {
             30
         );
         assert_eq!(
-            super::initial_delay_minutes("default-drink", "drink", 60, &[("default-drink", "drink", 60)]),
+            super::initial_delay_minutes(
+                "default-drink",
+                "drink",
+                60,
+                &[("default-drink", "drink", 60)]
+            ),
             60
         );
         assert_eq!(

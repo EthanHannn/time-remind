@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { NotificationPreviewRequest } from './types/notificationPreview'
-import type { Reminder } from './types/reminder'
+import type { ActionProgress, Reminder } from './types/reminder'
 import type { MascotStyle } from './utils/mascotStyles'
 import type { NotificationAppearance } from './utils/notificationAppearance'
 import type { NotificationPaletteSetting } from './utils/notificationPalette'
@@ -8,7 +8,9 @@ import type { NotificationSoundPreset } from './utils/notificationSound'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { respondReminder } from './api/reminder'
 import NotificationCard from './components/NotificationCard.vue'
+import { useAppEvents } from './composables/useAppEvents'
 import { useTheme } from './composables/useTheme'
 import { loadLanguage, useI18n } from './i18n'
 import { normalizeMascotStyle } from './utils/mascotStyles'
@@ -16,6 +18,7 @@ import { normalizeNotificationAppearance } from './utils/notificationAppearance'
 import { normalizeNotificationPalette, resolveNotificationPalette } from './utils/notificationPalette'
 import { playNotificationSound } from './utils/notificationSound'
 import { getLocalizedReminderVisual } from './utils/reminderVisuals'
+import { withTimeout } from './utils/withTimeout'
 
 const props = defineProps<{
   preview?: boolean
@@ -89,6 +92,9 @@ interface NotificationPayload {
   action_message?: string
   action_duration_seconds?: number
   action_completion_mode?: 'auto' | 'manual'
+  action_remaining_seconds?: number | null
+  visible?: boolean
+  system_paused?: boolean
   pending_count?: number
 }
 
@@ -103,6 +109,11 @@ interface NotificationPresentationPayload {
   notification_id: string
   reminder_id: string
   visible: boolean
+}
+
+interface ResumePayload {
+  reason?: string
+  paused_seconds?: number | null
 }
 
 const visual = computed(() => getLocalizedReminderVisual(reminderType.value, locale.value, reminderIcon.value, mascotStyle.value))
@@ -170,9 +181,14 @@ function getLegacySettings(): SettingsPayload | null {
   }
 }
 
+let disposed = false
+let displaySettingsRevision = 0
 async function loadDisplaySettings() {
+  const revision = ++displaySettingsRevision
   try {
     const settings = await invoke<Record<string, string>>('get_all_settings')
+    if (disposed || revision !== displaySettingsRevision)
+      return
     mascotStyle.value = normalizeMascotStyle(settings.mascot_style)
     notificationAppearance.value = normalizeNotificationAppearance(settings.notification_appearance)
     notificationPalette.value = normalizeNotificationPalette(settings.notification_palette)
@@ -181,11 +197,17 @@ async function loadDisplaySettings() {
     soundPreset.value = normalizeSoundPreset(settings.sound_preset)
     soundVolume.value = normalizeSoundVolume(Number(settings.sound_volume || 60))
     await loadLanguage(settings)
+    if (disposed || revision !== displaySettingsRevision)
+      return
     postponeOptions.value = buildPostponeOptions(settings.postpone_options ? JSON.parse(settings.postpone_options) as number[] : undefined)
     applyTheme(settings.theme || 'system')
   }
   catch {
-    await loadLanguage()
+    if (disposed || revision !== displaySettingsRevision)
+      return
+    await loadLanguage({})
+    if (disposed || revision !== displaySettingsRevision)
+      return
     const legacy = getLegacySettings()
     mascotStyle.value = normalizeMascotStyle(legacy?.mascotStyle)
     notificationAppearance.value = normalizeNotificationAppearance(legacy?.notificationAppearance)
@@ -201,22 +223,22 @@ async function loadDisplaySettings() {
 
 let autoDismissTimer: ReturnType<typeof setTimeout> | null = null
 let autoDismissDeadline: number | null = null
+let autoDismissWindowMs = 0
 let autoDismissRemainingMs: number | null = null
 let breakTimer: ReturnType<typeof setInterval> | null = null
 let completionTimer: ReturnType<typeof setTimeout> | null = null
-let unlistenVisibility: (() => void) | null = null
-let unlistenCompleted: (() => void) | null = null
-let unlistenShow: (() => void) | null = null
-let unlistenQueueUpdated: (() => void) | null = null
-let unlistenSystemPaused: (() => void) | null = null
-let unlistenSettings: (() => void) | null = null
-let unlistenSystemResumed: (() => void) | null = null
+let unlistenPreview: (() => void) | null = null
+const notificationEvents = useAppEvents(() => t('feedback.loadTimeout'), (name, handler) => getCurrentWebviewWindow().listen(name, handler))
+let snapshotRequest: AbortController | undefined
+let snapshotRetry: ReturnType<typeof setTimeout> | undefined
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+let syncRequest: AbortController | undefined
+let syncRetry: ReturnType<typeof setTimeout> | undefined
 let systemTimersPaused = false
 let latestQueueRevision = -1
 let notificationRevision = 0
 const actionPending = ref(false)
 const actionError = ref('')
-let disposed = false
 const baseHeight = computed(() => notificationAppearance.value === 'illustrated' ? 256 : notificationAppearance.value === 'minimal' ? 212 : 232)
 const compact = computed(() => collapsed.value && breakMode.value)
 const actionAvailable = computed(() => actionEnabled.value && actionDurationSeconds.value > 0)
@@ -331,128 +353,157 @@ onMounted(async () => {
       stop()
       return
     }
-    unlistenShow = stop
+    unlistenPreview = stop
     const revision = notificationRevision
     const initial = await invoke<NotificationPreviewRequest | null>('get_notification_preview')
     if (initial && !disposed && revision === notificationRevision)
       await showPreview(initial)
     return
   }
-  const appWindow = getCurrentWebviewWindow()
-  await loadDisplaySettings()
-  unlistenSettings = await appWindow.listen('settings:changed', () => {
-    void loadDisplaySettings().then(refreshReminderCopy)
-  })
-
-  unlistenShow = await appWindow.listen<NotificationPayload>('notification:show', (event) => {
-    const data = event.payload
-    if (!data?.notification_id || !data?.reminder_id || !data?.name) {
-      return
-    }
-
-    if (data.queue_revision < latestQueueRevision)
-      return
-    latestQueueRevision = data.queue_revision
-
-    notificationRevision += 1
-    actionPending.value = false
-    actionError.value = ''
-    clearAutoDismiss()
-    stopBreakCountdown()
-    clearCompletion()
-    suppressed.value = false
-    breakMode.value = false
-    collapsed.value = false
-    name.value = data.name
-    message.value = data.message || ''
-    reminderId.value = data.reminder_id
-    notificationId.value = data.notification_id
-    reminderType.value = data.reminder_type || 'custom'
-    reminderIcon.value = data.icon || data.reminder_type || 'custom_star'
-    actionEnabled.value = Boolean(data.action_enabled)
-    actionTitle.value = data.action_title || ''
-    actionTitleIsDefault.value = !data.action_title || Boolean(data.action_title_is_default)
-    actionMessage.value = data.action_message || ''
-    actionDurationSeconds.value = data.action_duration_seconds || 0
-    pendingCount.value = Math.max(0, Number(data.pending_count || 0))
-    visible.value = true
-
-    const shownRevision = notificationRevision
-    void loadDisplaySettings().then(() => {
-      if (!visible.value || breakMode.value || completed.value || notificationRevision !== shownRevision)
-        return
-
-      if (soundEnabled.value && !suppressed.value) {
-        playNotificationSound({
-          preset: soundPreset.value,
-          volume: soundVolume.value,
-        })
-      }
-      startAutoDismiss()
-    })
-  })
-
-  unlistenQueueUpdated = await appWindow.listen<NotificationQueuePayload>('notification:queue-updated', (event) => {
-    const data = event.payload
-    if (!data || data.queue_revision < latestQueueRevision)
-      return
-    latestQueueRevision = data.queue_revision
-
-    if (data.current_notification_id && data.current_notification_id !== notificationId.value)
-      return
-
-    if (data.current_reminder_id && data.current_reminder_id !== reminderId.value)
-      return
-
-    if (!data.current_reminder_id) {
-      // Native hide does not stop JavaScript timers in this persistent webview.
-      clearAutoDismiss()
-      stopBreakCountdown()
-      visible.value = false
-      breakMode.value = false
-      resetNotificationState()
-      return
-    }
-
-    pendingCount.value = Math.max(0, Number(data.pending_count || 0))
-  })
-
-  unlistenSystemPaused = await appWindow.listen('system:paused', () => {
-    pauseLocalTimers()
-  })
-
-  unlistenSystemResumed = await appWindow.listen('system:resumed', () => {
-    resumeLocalTimers()
-  })
-  unlistenVisibility = await appWindow.listen<NotificationPresentationPayload>('notification:visibility', ({ payload }) => {
-    if (payload.notification_id !== notificationId.value || payload.reminder_id !== reminderId.value)
-      return
-    suppressed.value = !payload.visible
-    if (suppressed.value) {
-      interacting.value = false
-      pauseAutoDismiss()
-    }
-    else {
-      resumeAutoDismiss()
-    }
-  })
-  unlistenCompleted = await appWindow.listen<NotificationPresentationPayload>('notification:completed', ({ payload }) => {
-    if (payload.notification_id === notificationId.value && payload.reminder_id === reminderId.value)
-      showCompletion()
-  })
+  await connectNotifications()
 })
+
+function presentNotification(data: NotificationPayload) {
+  if (disposed || !data?.notification_id || !data.reminder_id || !data.name || data.queue_revision < latestQueueRevision)
+    return
+  latestQueueRevision = data.queue_revision
+  pendingCount.value = Math.max(0, Number(data.pending_count || 0))
+  // 同一实例可能从事件和启动快照各到达一次，不能重放提示音或重置计时。
+  if (visible.value && notificationId.value === data.notification_id)
+    return
+
+  const revision = ++notificationRevision
+  actionPending.value = false
+  actionError.value = ''
+  clearAutoDismiss()
+  stopBreakCountdown()
+  clearCompletion()
+  suppressed.value = data.visible === false
+  systemTimersPaused = data.system_paused ?? systemTimersPaused
+  breakMode.value = false
+  collapsed.value = false
+  name.value = data.name
+  message.value = data.message || ''
+  reminderId.value = data.reminder_id
+  notificationId.value = data.notification_id
+  reminderType.value = data.reminder_type || 'custom'
+  reminderIcon.value = data.icon || data.reminder_type || 'custom_star'
+  actionEnabled.value = Boolean(data.action_enabled)
+  actionTitle.value = data.action_title || ''
+  actionTitleIsDefault.value = !data.action_title || Boolean(data.action_title_is_default)
+  actionMessage.value = data.action_message || ''
+  actionDurationSeconds.value = data.action_duration_seconds || 0
+  visible.value = true
+  if (data.action_remaining_seconds != null)
+    startBreakCountdown(data.action_remaining_seconds)
+
+  void loadDisplaySettings().then(() => {
+    if (disposed || !visible.value || breakMode.value || completed.value || actionPending.value || revision !== notificationRevision)
+      return
+
+    if (soundEnabled.value && !suppressed.value && !systemTimersPaused) {
+      playNotificationSound({
+        preset: soundPreset.value,
+        volume: soundVolume.value,
+      })
+    }
+    startAutoDismiss()
+  })
+}
+
+function updateQueue(data: NotificationQueuePayload) {
+  if (!data || data.queue_revision < latestQueueRevision)
+    return
+  latestQueueRevision = data.queue_revision
+  if (!data.current_reminder_id) {
+    closeNotificationWindow()
+    return
+  }
+  if (data.current_notification_id && data.current_notification_id !== notificationId.value) {
+    // 后续入队消息可能先于当前弹窗的展示事件到达，主动取回最新内容。
+    if (visible.value)
+      closeNotificationWindow()
+    void syncCurrentNotification()
+    return
+  }
+  if (data.current_reminder_id === reminderId.value)
+    pendingCount.value = Math.max(0, Number(data.pending_count || 0))
+}
+
+function matchesCurrent(payload: NotificationPresentationPayload) {
+  return payload.notification_id === notificationId.value && payload.reminder_id === reminderId.value
+}
+
+function updateVisibility(payload: NotificationPresentationPayload) {
+  if (!matchesCurrent(payload))
+    return
+  suppressed.value = !payload.visible
+  if (suppressed.value) {
+    interacting.value = false
+    pauseAutoDismiss()
+  }
+  else {
+    resumeAutoDismiss()
+  }
+}
+
+async function syncCurrentNotification(retryDelay = 1000) {
+  clearTimeout(snapshotRetry)
+  snapshotRequest?.abort()
+  const request = new AbortController()
+  snapshotRequest = request
+  try {
+    const current = await withTimeout(invoke<NotificationPayload | null>('get_current_notification'), t('feedback.loadTimeout'), request.signal)
+    if (request.signal.aborted)
+      return
+    if (current)
+      presentNotification(current)
+    else if (!visible.value)
+      void loadDisplaySettings()
+  }
+  catch (error) {
+    if (!request.signal.aborted) {
+      console.error('通知快照读取失败，将重试', error)
+      snapshotRetry = setTimeout(() => syncCurrentNotification(Math.min(retryDelay * 2, 15000)), retryDelay)
+    }
+  }
+}
+
+async function connectNotifications() {
+  try {
+    await notificationEvents.connect(listen => Promise.all([
+      listen('settings:changed', () => { void loadDisplaySettings().then(refreshReminderCopy) }),
+      listen<NotificationPayload>('notification:show', ({ payload }) => presentNotification(payload)),
+      listen<NotificationQueuePayload>('notification:queue-updated', ({ payload }) => updateQueue(payload)),
+      listen('system:paused', pauseLocalTimers),
+      listen<ResumePayload>('system:resumed', ({ payload }) => { void resumeLocalTimers(payload) }),
+      listen<NotificationPresentationPayload>('notification:visibility', ({ payload }) => updateVisibility(payload)),
+      listen<NotificationPresentationPayload>('notification:completed', ({ payload }) => {
+        if (matchesCurrent(payload))
+          showCompletion()
+      }),
+    ]))
+    if (disposed)
+      return
+    // 先订阅再读取，补上原生窗口加载期间已派发的提醒。
+    await syncCurrentNotification()
+  }
+  catch (error) {
+    if (!disposed) {
+      console.error('通知窗口同步失败，将重试', error)
+      reconnectTimer = setTimeout(connectNotifications, 1000)
+    }
+  }
+}
 
 onUnmounted(() => {
   disposed = true
   notificationRevision += 1
   window.removeEventListener('keydown', handlePreviewKeydown)
-  unlistenShow?.()
-  unlistenQueueUpdated?.()
-  unlistenSystemPaused?.()
-  unlistenSystemResumed?.()
-  unlistenSettings?.()
-  unlistenVisibility?.()
-  unlistenCompleted?.()
+  unlistenPreview?.()
+  snapshotRequest?.abort()
+  clearTimeout(snapshotRetry)
+  clearTimeout(reconnectTimer)
   clearAutoDismiss()
   stopBreakCountdown()
   clearCompletion()
@@ -477,12 +528,26 @@ function startAutoDismiss(durationMs = notificationDuration.value) {
     return
   }
 
-  autoDismissDeadline = Date.now() + durationMs
-  autoDismissTimer = setTimeout(() => {
+  const revision = notificationRevision
+  const deadline = Date.now() + durationMs
+  autoDismissDeadline = deadline
+  autoDismissWindowMs = durationMs
+  function dismiss() {
+    if (revision !== notificationRevision || autoDismissDeadline !== deadline)
+      return
     autoDismissTimer = null
     autoDismissDeadline = null
     autoDismissRemainingMs = null
     void handleAction('timeout')
+  }
+  autoDismissTimer = setTimeout(() => {
+    if (revision !== notificationRevision || autoDismissDeadline !== deadline)
+      return
+    // 休眠后过期的浏览器回调可能先到，留出一次原生电源轮询的时间。
+    if (!props.preview && Date.now() - deadline > 1000)
+      autoDismissTimer = setTimeout(dismiss, 1500)
+    else
+      dismiss()
   }, durationMs)
 }
 
@@ -511,6 +576,9 @@ function resumeAutoDismiss() {
 }
 
 function stopBreakCountdown() {
+  syncRequest?.abort()
+  syncRequest = undefined
+  clearTimeout(syncRetry)
   breakCountdownRunning.value = false
   if (breakTimer) {
     clearInterval(breakTimer)
@@ -550,41 +618,62 @@ function pauseLocalTimers() {
   stopBreakCountdown()
 }
 
-async function resumeLocalTimers() {
-  if (!systemTimersPaused)
+function applyActionProgress(progress: ActionProgress) {
+  actionEnabled.value = true
+  actionDurationSeconds.value = Math.max(progress.duration_seconds ?? actionDurationSeconds.value, progress.remaining_seconds)
+  startBreakCountdown(progress.remaining_seconds)
+}
+
+async function syncActionProgress(retryDelay = 1000) {
+  if (disposed || !visible.value || !breakMode.value || completed.value || systemTimersPaused || actionPending.value)
     return
 
+  stopBreakCountdown()
+  const request = new AbortController()
+  syncRequest = request
+  try {
+    const progress = await withTimeout(invoke<ActionProgress | null>('get_action_progress', {
+      reminderId: reminderId.value,
+      notificationId: notificationId.value,
+    }), t('feedback.loadTimeout'), request.signal)
+    if (request.signal.aborted)
+      return
+    actionError.value = ''
+    if (progress) {
+      applyActionProgress(progress)
+    }
+    else {
+      breakMode.value = false
+      collapsed.value = false
+      startAutoDismiss()
+    }
+  }
+  catch (error) {
+    if (request.signal.aborted)
+      return
+    // 唤醒后本地截止时间已不可靠，等原生调度器确认后再继续计时。
+    actionError.value = t('feedback.failed', { error: formatError(error) })
+    syncRetry = setTimeout(() => syncActionProgress(Math.min(retryDelay * 2, 15000)), retryDelay)
+  }
+}
+
+async function resumeLocalTimers(payload: ResumePayload = {}) {
+  const wasPaused = systemTimersPaused
   systemTimersPaused = false
   if (completed.value)
     return
   if (breakMode.value) {
-    if (!props.preview) {
-      const revision = notificationRevision
-      try {
-        const progress = await invoke<{ remaining_seconds: number } | null>('get_action_progress', {
-          reminderId: reminderId.value,
-          notificationId: notificationId.value,
-        })
-        if (revision !== notificationRevision)
-          return
-        if (progress)
-          breakRemainingSeconds.value = progress.remaining_seconds
-      }
-      catch (error) {
-        if (revision !== notificationRevision)
-          return
-        actionError.value = t('feedback.failed', { error: formatError(error) })
-      }
-    }
-    if (breakRemainingSeconds.value <= 0) {
-      void closeBreakPrompt(false)
-      return
-    }
-
-    runBreakCountdown()
+    // 无锁屏的休眠唤醒仅有恢复事件，也必须重新对时。
+    await syncActionProgress()
     return
   }
-
+  // 锁屏、全屏或交互暂停已有冻结的剩余时间，仅补偿未冻结的提示。
+  const slept = payload.paused_seconds ?? 0
+  if (!wasPaused && payload.reason === 'wake' && slept > 0 && autoDismissDeadline !== null && !interacting.value && !suppressed.value) {
+    const remaining = autoDismissDeadline + slept * 1000 - Date.now()
+    startAutoDismiss(Math.max(0, Math.min(remaining, autoDismissWindowMs)))
+    return
+  }
   resumeAutoDismiss()
 }
 
@@ -675,7 +764,10 @@ async function closeBreakPrompt(finishBreakNow: boolean) {
     if (revision === notificationRevision) {
       actionPending.value = false
       actionError.value = t('feedback.failed', { error: formatError(error) })
-      runBreakCountdown()
+      if (finishBreakNow && breakRemainingSeconds.value > 0)
+        runBreakCountdown()
+      else
+        syncRetry = setTimeout(syncActionProgress, 1000)
     }
   }
 }
@@ -701,18 +793,14 @@ async function handleAction(action: string) {
   }
 
   try {
-    const progress = await invoke<{ remaining_seconds: number } | null>('respond_reminder', {
-      notificationId: notificationId.value,
-      reminderId: reminderId.value,
-      action,
-      holdNotification: shouldHoldForBreak,
-    })
+    const progress = await respondReminder(reminderId.value, notificationId.value, action, shouldHoldForBreak)
 
     if (revision !== notificationRevision)
       return
     actionPending.value = false
-    if (shouldHoldForBreak) {
-      startBreakCountdown(progress?.remaining_seconds ?? actionDurationSeconds.value)
+    // 弹窗展示后提醒可能已被编辑，实际是否计时由响应决定。
+    if (progress) {
+      applyActionProgress(progress)
       return
     }
 

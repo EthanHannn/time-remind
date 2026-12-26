@@ -1,78 +1,228 @@
 {
   "repo": "EthanHannn/time-remind",
   "repoUrl": "https://github.com/EthanHannn/time-remind",
-  "syncedAt": "2026-10-13T08:33:23.903Z",
+  "syncedAt": "2026-12-26T03:26:29.421Z",
   "latest": {
-    "tag": "v0.1.11",
-    "name": "Time Remind v0.1.11",
-    "version": "0.1.11",
-    "date": "2026-10-12",
-    "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.11",
+    "tag": "v0.1.14",
+    "name": "Time Remind v0.1.14",
+    "version": "0.1.14",
+    "date": "2026-11-30",
+    "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.14",
     "prerelease": true,
     "assets": [
       {
-        "name": "Time-Remind_0.1.11_darwin_x64_app.app.tar.gz",
-        "size": 6304181,
+        "name": "Time-Remind_0.1.14_darwin_x64_dmg.dmg",
+        "size": 10306586,
         "platform": "macos",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_darwin_x64_app.app.tar.gz"
+        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_darwin_x64_dmg.dmg"
       },
       {
-        "name": "Time-Remind_0.1.11_darwin_x64_dmg.dmg",
-        "size": 6511713,
-        "platform": "macos",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_darwin_x64_dmg.dmg"
-      },
-      {
-        "name": "Time-Remind_0.1.11_linux_aarch64_appimage.AppImage",
-        "size": 81385992,
+        "name": "Time-Remind_0.1.14_linux_aarch64_appimage.AppImage",
+        "size": 82684424,
         "platform": "linux",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_linux_aarch64_appimage.AppImage"
+        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_aarch64_appimage.AppImage"
       },
       {
-        "name": "Time-Remind_0.1.11_linux_amd64_appimage.AppImage",
-        "size": 83114488,
+        "name": "Time-Remind_0.1.14_linux_amd64_appimage.AppImage",
+        "size": 84400632,
         "platform": "linux",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_linux_amd64_appimage.AppImage"
+        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_amd64_appimage.AppImage"
       },
       {
-        "name": "Time-Remind_0.1.11_linux_amd64_deb.deb",
-        "size": 7554366,
+        "name": "Time-Remind_0.1.14_linux_amd64_deb.deb",
+        "size": 8850538,
         "platform": "linux",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_linux_amd64_deb.deb"
+        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_amd64_deb.deb"
       },
       {
-        "name": "Time-Remind_0.1.11_linux_arm64_deb.deb",
-        "size": 7599518,
+        "name": "Time-Remind_0.1.14_linux_arm64_deb.deb",
+        "size": 8901622,
         "platform": "linux",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_linux_arm64_deb.deb"
+        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_arm64_deb.deb"
       },
       {
-        "name": "Time-Remind_0.1.11_macOS_aarch64_app.zip",
-        "size": 6146194,
-        "platform": "macos",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_macOS_aarch64_app.zip"
-      },
-      {
-        "name": "Time-Remind_0.1.11_windows_arm64_nsis.exe",
-        "size": 4344434,
+        "name": "Time-Remind_0.1.14_windows_arm64_nsis.exe",
+        "size": 5618300,
         "platform": "windows",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_windows_arm64_nsis.exe"
+        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_windows_arm64_nsis.exe"
       },
       {
-        "name": "Time-Remind_0.1.11_windows_x64_nsis.exe",
-        "size": 4776800,
+        "name": "Time-Remind_0.1.14_windows_x64_nsis.exe",
+        "size": 6059578,
         "platform": "windows",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_windows_x64_nsis.exe"
-      },
-      {
-        "name": "Time.Remind_0.1.11_aarch64.dmg",
-        "size": 6355158,
-        "platform": "macos",
-        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time.Remind_0.1.11_aarch64.dmg"
+        "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_windows_x64_nsis.exe"
       }
     ]
   },
   "releases": [
+    {
+      "tag": "v0.1.14",
+      "name": "Time Remind v0.1.14",
+      "version": "0.1.14",
+      "date": "2026-11-30",
+      "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.14",
+      "prerelease": true,
+      "assets": [
+        {
+          "name": "Time-Remind_0.1.14_darwin_x64_dmg.dmg",
+          "size": 10306586,
+          "platform": "macos",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_darwin_x64_dmg.dmg"
+        },
+        {
+          "name": "Time-Remind_0.1.14_linux_aarch64_appimage.AppImage",
+          "size": 82684424,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_aarch64_appimage.AppImage"
+        },
+        {
+          "name": "Time-Remind_0.1.14_linux_amd64_appimage.AppImage",
+          "size": 84400632,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_amd64_appimage.AppImage"
+        },
+        {
+          "name": "Time-Remind_0.1.14_linux_amd64_deb.deb",
+          "size": 8850538,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_amd64_deb.deb"
+        },
+        {
+          "name": "Time-Remind_0.1.14_linux_arm64_deb.deb",
+          "size": 8901622,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_linux_arm64_deb.deb"
+        },
+        {
+          "name": "Time-Remind_0.1.14_windows_arm64_nsis.exe",
+          "size": 5618300,
+          "platform": "windows",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_windows_arm64_nsis.exe"
+        },
+        {
+          "name": "Time-Remind_0.1.14_windows_x64_nsis.exe",
+          "size": 6059578,
+          "platform": "windows",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.14/Time-Remind_0.1.14_windows_x64_nsis.exe"
+        }
+      ]
+    },
+    {
+      "tag": "v0.1.13",
+      "name": "Time Remind v0.1.13",
+      "version": "0.1.13",
+      "date": "2026-11-24",
+      "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.13",
+      "prerelease": true,
+      "assets": [
+        {
+          "name": "Time-Remind_0.1.13_darwin_x64_dmg.dmg",
+          "size": 10208008,
+          "platform": "macos",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.13/Time-Remind_0.1.13_darwin_x64_dmg.dmg"
+        },
+        {
+          "name": "Time-Remind_0.1.13_linux_aarch64_appimage.AppImage",
+          "size": 82565640,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.13/Time-Remind_0.1.13_linux_aarch64_appimage.AppImage"
+        },
+        {
+          "name": "Time-Remind_0.1.13_linux_amd64_appimage.AppImage",
+          "size": 84298232,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.13/Time-Remind_0.1.13_linux_amd64_appimage.AppImage"
+        },
+        {
+          "name": "Time-Remind_0.1.13_linux_amd64_deb.deb",
+          "size": 8740678,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.13/Time-Remind_0.1.13_linux_amd64_deb.deb"
+        },
+        {
+          "name": "Time-Remind_0.1.13_linux_arm64_deb.deb",
+          "size": 8793206,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.13/Time-Remind_0.1.13_linux_arm64_deb.deb"
+        },
+        {
+          "name": "Time-Remind_0.1.13_windows_arm64_nsis.exe",
+          "size": 5544612,
+          "platform": "windows",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.13/Time-Remind_0.1.13_windows_arm64_nsis.exe"
+        },
+        {
+          "name": "Time-Remind_0.1.13_windows_x64_nsis.exe",
+          "size": 5980189,
+          "platform": "windows",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.13/Time-Remind_0.1.13_windows_x64_nsis.exe"
+        }
+      ]
+    },
+    {
+      "tag": "v0.1.12",
+      "name": "Time Remind v0.1.12",
+      "version": "0.1.12",
+      "date": "2026-10-22",
+      "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.12",
+      "prerelease": true,
+      "assets": [
+        {
+          "name": "Time-Remind_0.1.12_darwin_x64_dmg.dmg",
+          "size": 6567142,
+          "platform": "macos",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_darwin_x64_dmg.dmg"
+        },
+        {
+          "name": "Time-Remind_0.1.12_linux_aarch64_appimage.AppImage",
+          "size": 81406472,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_linux_aarch64_appimage.AppImage"
+        },
+        {
+          "name": "Time-Remind_0.1.12_linux_amd64_appimage.AppImage",
+          "size": 83151352,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_linux_amd64_appimage.AppImage"
+        },
+        {
+          "name": "Time-Remind_0.1.12_linux_amd64_deb.deb",
+          "size": 7595376,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_linux_amd64_deb.deb"
+        },
+        {
+          "name": "Time-Remind_0.1.12_linux_arm64_deb.deb",
+          "size": 7636520,
+          "platform": "linux",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_linux_arm64_deb.deb"
+        },
+        {
+          "name": "Time-Remind_0.1.12_macOS_aarch64_app.zip",
+          "size": 6166434,
+          "platform": "macos",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_macOS_aarch64_app.zip"
+        },
+        {
+          "name": "Time-Remind_0.1.12_windows_arm64_nsis.exe",
+          "size": 4394483,
+          "platform": "windows",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_windows_arm64_nsis.exe"
+        },
+        {
+          "name": "Time-Remind_0.1.12_windows_x64_nsis.exe",
+          "size": 4826451,
+          "platform": "windows",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time-Remind_0.1.12_windows_x64_nsis.exe"
+        },
+        {
+          "name": "Time.Remind_0.1.12_aarch64.dmg",
+          "size": 6375529,
+          "platform": "macos",
+          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.12/Time.Remind_0.1.12_aarch64.dmg"
+        }
+      ]
+    },
     {
       "tag": "v0.1.11",
       "name": "Time Remind v0.1.11",
@@ -81,12 +231,6 @@
       "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.11",
       "prerelease": true,
       "assets": [
-        {
-          "name": "Time-Remind_0.1.11_darwin_x64_app.app.tar.gz",
-          "size": 6304181,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.11/Time-Remind_0.1.11_darwin_x64_app.app.tar.gz"
-        },
         {
           "name": "Time-Remind_0.1.11_darwin_x64_dmg.dmg",
           "size": 6511713,
@@ -152,12 +296,6 @@
       "prerelease": true,
       "assets": [
         {
-          "name": "Time-Remind_0.1.10_darwin_x64_app.app.tar.gz",
-          "size": 6303938,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.10/Time-Remind_0.1.10_darwin_x64_app.app.tar.gz"
-        },
-        {
           "name": "Time-Remind_0.1.10_darwin_x64_dmg.dmg",
           "size": 6511628,
           "platform": "macos",
@@ -221,12 +359,6 @@
       "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.9",
       "prerelease": true,
       "assets": [
-        {
-          "name": "Time-Remind_0.1.9_darwin_x64_app.app.tar.gz",
-          "size": 6301755,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.9/Time-Remind_0.1.9_darwin_x64_app.app.tar.gz"
-        },
         {
           "name": "Time-Remind_0.1.9_darwin_x64_dmg.dmg",
           "size": 6511368,
@@ -292,12 +424,6 @@
       "prerelease": true,
       "assets": [
         {
-          "name": "Time-Remind_0.1.8_darwin_x64_app.app.tar.gz",
-          "size": 6190094,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.8/Time-Remind_0.1.8_darwin_x64_app.app.tar.gz"
-        },
-        {
           "name": "Time-Remind_0.1.8_darwin_x64_dmg.dmg",
           "size": 6396790,
           "platform": "macos",
@@ -361,12 +487,6 @@
       "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.7",
       "prerelease": true,
       "assets": [
-        {
-          "name": "Time-Remind_0.1.7_darwin_x64_app.app.tar.gz",
-          "size": 6890781,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.7/Time-Remind_0.1.7_darwin_x64_app.app.tar.gz"
-        },
         {
           "name": "Time-Remind_0.1.7_darwin_x64_dmg.dmg",
           "size": 7095893,
@@ -432,12 +552,6 @@
       "prerelease": true,
       "assets": [
         {
-          "name": "Time-Remind_0.1.6_darwin_x64_app.app.tar.gz",
-          "size": 6867497,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.6/Time-Remind_0.1.6_darwin_x64_app.app.tar.gz"
-        },
-        {
           "name": "Time-Remind_0.1.6_darwin_x64_dmg.dmg",
           "size": 7077900,
           "platform": "macos",
@@ -501,12 +615,6 @@
       "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.5",
       "prerelease": true,
       "assets": [
-        {
-          "name": "Time-Remind_0.1.5_darwin_x64_app.app.tar.gz",
-          "size": 6753503,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.5/Time-Remind_0.1.5_darwin_x64_app.app.tar.gz"
-        },
         {
           "name": "Time-Remind_0.1.5_darwin_x64_dmg.dmg",
           "size": 6983541,
@@ -572,12 +680,6 @@
       "prerelease": true,
       "assets": [
         {
-          "name": "Time-Remind_0.1.4_darwin_x64_app.app.tar.gz",
-          "size": 6753710,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.4/Time-Remind_0.1.4_darwin_x64_app.app.tar.gz"
-        },
-        {
           "name": "Time-Remind_0.1.4_darwin_x64_dmg.dmg",
           "size": 6984878,
           "platform": "macos",
@@ -642,12 +744,6 @@
       "prerelease": true,
       "assets": [
         {
-          "name": "Time-Remind_0.1.3_darwin_x64_app.app.tar.gz",
-          "size": 6752343,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.3/Time-Remind_0.1.3_darwin_x64_app.app.tar.gz"
-        },
-        {
           "name": "Time-Remind_0.1.3_darwin_x64_dmg.dmg",
           "size": 6984675,
           "platform": "macos",
@@ -700,76 +796,6 @@
           "size": 6818834,
           "platform": "macos",
           "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.3/Time.Remind_0.1.3_aarch64.dmg"
-        }
-      ]
-    },
-    {
-      "tag": "v0.1.2",
-      "name": "Time Remind v0.1.2",
-      "version": "0.1.2",
-      "date": "2026-07-06",
-      "url": "https://github.com/EthanHannn/time-remind/releases/tag/v0.1.2",
-      "prerelease": true,
-      "assets": [
-        {
-          "name": "Time-Remind_0.1.2_darwin_x64_app.app.tar.gz",
-          "size": 6964726,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_darwin_x64_app.app.tar.gz"
-        },
-        {
-          "name": "Time-Remind_0.1.2_darwin_x64_dmg.dmg",
-          "size": 7169315,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_darwin_x64_dmg.dmg"
-        },
-        {
-          "name": "Time-Remind_0.1.2_linux_aarch64_appimage.AppImage",
-          "size": 80673288,
-          "platform": "linux",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_linux_aarch64_appimage.AppImage"
-        },
-        {
-          "name": "Time-Remind_0.1.2_linux_amd64_appimage.AppImage",
-          "size": 82561528,
-          "platform": "linux",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_linux_amd64_appimage.AppImage"
-        },
-        {
-          "name": "Time-Remind_0.1.2_linux_amd64_deb.deb",
-          "size": 8150494,
-          "platform": "linux",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_linux_amd64_deb.deb"
-        },
-        {
-          "name": "Time-Remind_0.1.2_linux_arm64_deb.deb",
-          "size": 8030234,
-          "platform": "linux",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_linux_arm64_deb.deb"
-        },
-        {
-          "name": "Time-Remind_0.1.2_macOS_aarch64_app.zip",
-          "size": 6787603,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_macOS_aarch64_app.zip"
-        },
-        {
-          "name": "Time-Remind_0.1.2_windows_arm64_nsis.exe",
-          "size": 4852371,
-          "platform": "windows",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_windows_arm64_nsis.exe"
-        },
-        {
-          "name": "Time-Remind_0.1.2_windows_x64_nsis.exe",
-          "size": 5282800,
-          "platform": "windows",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time-Remind_0.1.2_windows_x64_nsis.exe"
-        },
-        {
-          "name": "Time.Remind_0.1.2_aarch64.dmg",
-          "size": 6978248,
-          "platform": "macos",
-          "url": "https://github.com/EthanHannn/time-remind/releases/download/v0.1.2/Time.Remind_0.1.2_aarch64.dmg"
         }
       ]
     }

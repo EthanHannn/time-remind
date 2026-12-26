@@ -144,7 +144,7 @@
     "importData": "Verileri içe aktar",
     "exportHint": "Dışa aktarılan veriler yedekleme veya geçiş için kullanılabilir.",
     "replaceDescription": "Tam yedekleme kurtarma için mevcut hatırlatıcıları, günlükleri ve ayarları değiştirin.",
-    "mergeDescription": "Mevcut verileri koruyun ve hatırlatma kimliği ve ayar anahtarıyla birleştirin.",
+    "mergeDescription": "Eşleşen hatırlatıcı ve ayarlar yedekten güncellenir. Bu cihazdaki duraklatma ve geçici Rahatsız Etmeyin durumu korunur.",
     "replaceRisk": "İçe aktarmadan önce yerel bir yedekleme oluşturulur.",
     "mergeRisk": "Birleştirmeden önce yerel bir yedekleme de oluşturulur.",
     "loadAutoStartFailed": "Otomatik başlatma durumu okunamadı: {error}",

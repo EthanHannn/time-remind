@@ -9,6 +9,7 @@ use tokio::time::{interval, sleep, Duration};
 
 use crate::db::Database;
 use crate::fullscreen::is_foreground_window_fullscreen;
+use crate::models::Reminder;
 use crate::power::PowerMonitor;
 
 const NOTIFICATION_WINDOW_WIDTH: f64 = 400.0;
@@ -126,9 +127,39 @@ pub struct NotificationData {
     pub action_duration_seconds: i64,
     pub action_completion_mode: String,
     pub pending_count: usize,
+    pub action_remaining_seconds: Option<i64>,
+    pub visible: bool,
+    pub system_paused: bool,
 }
 
 impl NotificationData {
+    fn new(reminder: Reminder, notification_id: String) -> Self {
+        Self {
+            queue_revision: 0,
+            notification_id,
+            reminder_id: reminder.id,
+            name: reminder.name,
+            icon: reminder.icon,
+            reminder_type: reminder.reminder_type,
+            message: reminder.message,
+            break_duration_minutes: reminder.break_duration_minutes,
+            break_notification_enabled: reminder.break_notification_enabled,
+            action_enabled: reminder.action_enabled,
+            action_title: reminder.action_title,
+            action_title_is_default: reminder
+                .template_fields
+                .as_ref()
+                .is_some_and(|fields| fields.iter().any(|field| field == "action_title")),
+            action_message: reminder.action_message,
+            action_duration_seconds: reminder.action_duration_seconds,
+            action_completion_mode: reminder.action_completion_mode,
+            pending_count: 0,
+            action_remaining_seconds: None,
+            visible: true,
+            system_paused: false,
+        }
+    }
+
     fn refresh_copy(&mut self, conn: &Connection) -> Result<(), String> {
         let reminder = crate::commands::get_reminder_by_id(conn, &self.reminder_id)?;
         self.name = reminder.name;
@@ -171,6 +202,7 @@ struct NotificationQueue {
     current_hidden_for_fullscreen: bool,
     pending: VecDeque<NotificationData>,
     revision: u64,
+    last_emitted_revision: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -189,6 +221,84 @@ struct NotificationPresentation {
 }
 
 impl NotificationQueue {
+    fn has_work(&self) -> bool {
+        self.current.is_some() || !self.pending.is_empty()
+    }
+
+    fn take_update(&mut self) -> Option<NotificationQueueState> {
+        if self.revision == self.last_emitted_revision {
+            return None;
+        }
+        self.last_emitted_revision = self.revision;
+        Some(self.snapshot())
+    }
+
+    fn remove(&mut self, reminder_id: &str) -> bool {
+        let current = self
+            .current
+            .as_ref()
+            .is_some_and(|item| item.reminder_id == reminder_id);
+        if current {
+            self.clear_current();
+        }
+        let before = self.pending.len();
+        self.pending.retain(|item| item.reminder_id != reminder_id);
+        if current || self.pending.len() != before {
+            self.revision += 1;
+        }
+        current
+    }
+
+    // 窗口可能晚于首条通知完成事件注册。仅恢复当前仍在数据库中生效的实例，
+    // 不重复入队、写日志或重启动作。锁屏时按冻结的时钟读取剩余时间。
+    fn current_data(
+        &self,
+        conn: &Connection,
+        now: DateTime<Utc>,
+    ) -> Result<Option<NotificationData>, String> {
+        let Some(current) = self.current.as_ref() else {
+            return Ok(None);
+        };
+        if self.current_completed_until.is_some() || crate::commands::all_reminders_paused(conn) {
+            return Ok(None);
+        }
+        let active: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                SELECT 1 FROM active_notifications a
+                JOIN reminders r ON r.id = a.reminder_id
+                WHERE a.notification_id = ?1 AND a.reminder_id = ?2 AND r.enabled = 1
+            )",
+                (&current.notification_id, &current.reminder_id),
+                |r| r.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if !active {
+            return Ok(None);
+        }
+        let pause = crate::commands::setting_timestamp(conn, crate::commands::SYSTEM_PAUSED_AT_KEY);
+        let progress =
+            crate::lifecycle::progress(conn, &current.notification_id, pause.unwrap_or(now))?;
+        if progress
+            .as_ref()
+            .is_some_and(|value| value.remaining_seconds == 0)
+        {
+            return Ok(None);
+        }
+        let reminder = crate::commands::get_reminder_by_id(conn, &current.reminder_id)?;
+        let mut data = NotificationData::new(reminder, current.notification_id.clone());
+        data.queue_revision = self.revision;
+        data.pending_count = self.pending.len();
+        data.visible = !self.current_hidden_for_fullscreen;
+        data.system_paused = pause.is_some();
+        if let Some(progress) = progress {
+            data.action_enabled = true;
+            data.action_duration_seconds = progress.duration_seconds;
+            data.action_remaining_seconds = Some(progress.remaining_seconds);
+        }
+        Ok(Some(data))
+    }
+
     fn clear_current(&mut self) {
         self.current = None;
         self.current_completed_until = None;
@@ -225,28 +335,18 @@ impl NotificationQueue {
     }
 }
 
-/// 定时器 tick 事件数据
-#[derive(Debug, Clone, Serialize)]
-pub struct TimerTick {
-    pub reminder_id: String,
-    pub remaining_seconds: i64,
-}
-
-/// 提醒触发事件数据
-#[derive(Debug, Clone, Serialize)]
-pub struct ReminderTriggered {
-    pub reminder_id: String,
-    pub name: String,
-    pub icon: String,
-    pub reminder_type: String,
-    pub break_duration_minutes: i64,
-    pub break_notification_enabled: bool,
-    pub action_enabled: bool,
-    pub action_title: String,
-    pub action_message: String,
-    pub action_duration_seconds: i64,
-    pub action_completion_mode: String,
-    pub message: String,
+#[tauri::command]
+pub fn get_current_notification(
+    db: tauri::State<'_, Database>,
+    scheduler: tauri::State<'_, Scheduler>,
+) -> Result<Option<NotificationData>, String> {
+    scheduler.refresh_power()?;
+    let conn = db.connection()?;
+    let queue = scheduler
+        .queue
+        .lock()
+        .map_err(|_| crate::errors::code("unavailable"))?;
+    queue.current_data(&conn, Utc::now())
 }
 
 /// 免打扰配置
@@ -368,11 +468,6 @@ fn is_fullscreen_detection_enabled(conn: &Connection) -> bool {
     .unwrap_or(true)
 }
 
-fn are_all_reminders_paused(db: &Database) -> bool {
-    let conn = db.conn.lock().unwrap();
-    crate::commands::all_reminders_paused(&conn)
-}
-
 fn resolve_dnd_decision(
     conn: &Connection,
     now: DateTime<Utc>,
@@ -449,6 +544,24 @@ fn reminder_is_due(conn: &Connection, id: &str, now: DateTime<Utc>) -> bool {
     .unwrap_or(false)
 }
 
+// 仅在概览读取失败时逐条核实到期项。某条记录字段异常时，其余提醒仍可继续派发。
+fn fallback_due_reminders(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<Reminder>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM reminders WHERE enabled = 1 AND next_trigger <= ?1 ORDER BY created_at",
+        )
+        .map_err(|error| error.to_string())?;
+    let ids = stmt
+        .query_map([now.format("%Y-%m-%dT%H:%M:%S").to_string()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(ids
+        .filter_map(Result::ok)
+        .filter_map(|id| crate::commands::get_reminder_by_id(conn, &id).ok())
+        .collect())
+}
+
 /// 定时器引擎
 #[derive(Clone)]
 pub struct Scheduler {
@@ -460,6 +573,17 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
+    pub(crate) fn refresh_power(&self) -> Result<(), String> {
+        if self
+            .app
+            .try_state::<PowerMonitor>()
+            .is_some_and(|power| !power.refresh())
+        {
+            return Err(crate::errors::code("unavailable"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn overview_queue(&self) -> QueueOverview {
         let queue = self.queue.lock().unwrap();
         QueueOverview {
@@ -555,28 +679,34 @@ impl Scheduler {
     pub fn clear_all_active(&self, conn: &Connection) -> Result<(), String> {
         crate::lifecycle::interrupt(conn, None, Utc::now())?;
         self.active_reminders.lock().unwrap().clear();
-        {
+        let had_work = {
             let mut queue = self.queue.lock().unwrap();
-            queue.clear_current();
-            queue.pending.clear();
-            queue.revision += 1;
+            let had_work = queue.has_work();
+            if had_work {
+                queue.clear_current();
+                queue.pending.clear();
+                queue.revision += 1;
+            }
+            had_work
+        };
+        if had_work {
             self.hide_notification_window();
+            self.emit_queue_state();
         }
-        self.emit_queue_state();
         self.update_tray_state(conn);
         Ok(())
     }
 
     pub fn enqueue_notification(&self, data: NotificationData) -> Result<(), String> {
-        if let Some(power) = self.app.try_state::<PowerMonitor>() {
-            power.refresh();
-        }
+        self.refresh_power()?;
         let db = self.app.state::<Database>();
-        let conn = db.conn.lock().unwrap();
+        let conn = db.connection()?;
         let now = Utc::now();
         // Revalidate under the same DB lock used by pause/edit/respond commands.
         // The run loop may have read this reminder before one of those commands.
         if crate::commands::all_reminders_paused(&conn)
+            || crate::commands::setting_timestamp(&conn, crate::commands::SYSTEM_PAUSED_AT_KEY)
+                .is_some()
             || !reminder_is_due(&conn, &data.reminder_id, now)
         {
             self.clear_active(&data.reminder_id);
@@ -596,8 +726,11 @@ impl Scheduler {
                 ),
             )
             .map_err(|error| error.to_string())?;
+            drop(conn);
+            let _ = self.app.emit("reminders:changed", ());
             return Ok(());
         }
+        let _ = self.app.emit("reminder:triggered", &data);
         {
             let mut queue = self.queue.lock().unwrap();
             queue.pending.push_back(data);
@@ -624,10 +757,7 @@ impl Scheduler {
             if removed {
                 queue.revision += 1;
             }
-            let current_id = queue
-                .current
-                .as_ref()
-                .map(|item| item.reminder_id.as_str());
+            let current_id = queue.current.as_ref().map(|item| item.reminder_id.as_str());
             let mut active = self.active_reminders.lock().unwrap();
             for id in reminder_ids {
                 if current_id != Some(id.as_str()) {
@@ -644,18 +774,9 @@ impl Scheduler {
     pub fn release_notification(&self, reminder_id: &str) -> bool {
         self.clear_active(reminder_id);
 
-        let removed_current = {
+        let (removed_current, has_pending) = {
             let mut queue = self.queue.lock().unwrap();
-            let removed = queue
-                .current
-                .as_ref()
-                .is_some_and(|item| item.reminder_id == reminder_id);
-            if removed {
-                queue.clear_current();
-            }
-            queue.pending.retain(|item| item.reminder_id != reminder_id);
-            queue.revision += 1;
-            removed
+            (queue.remove(reminder_id), !queue.pending.is_empty())
         };
         self.emit_queue_state();
 
@@ -666,7 +787,9 @@ impl Scheduler {
             *self.next_notification_at.lock().unwrap() =
                 std::time::Instant::now() + Duration::from_millis(NEXT_NOTIFICATION_DELAY_MS);
         }
-        self.schedule_next_notification();
+        if has_pending {
+            self.schedule_next_notification();
+        }
         removed_current
     }
 
@@ -687,6 +810,9 @@ impl Scheduler {
     }
 
     fn show_next_notification(&self) {
+        if !self.queue.lock().unwrap().has_work() {
+            return;
+        }
         // Native monitor/window getters can wait for the UI thread. Dispatch
         // there before acquiring the DB lock, so a tray command cannot deadlock
         // waiting for that lock while a worker waits for the UI thread.
@@ -700,15 +826,16 @@ impl Scheduler {
     }
 
     fn dispatch_next_notification(&self) {
-        if let Some(power) = self.app.try_state::<PowerMonitor>() {
-            power.refresh();
+        if self.refresh_power().is_err() {
+            return;
         }
         // Serialize dispatch with database mutations and other queue workers.
         let db = self.app.state::<Database>();
-        let conn = db.conn.lock().unwrap();
+        let Ok(conn) = db.connection() else {
+            return;
+        };
         if self.queue.lock().unwrap().current.is_some() {
             self.sync_notification_presentation(&conn);
-            self.update_tray_state(&conn);
             return;
         }
 
@@ -741,7 +868,7 @@ impl Scheduler {
 
             let Some(mut data) = next else {
                 self.emit_queue_state();
-                self.update_tray_state(&conn);
+                self.set_tray_state(false);
                 break;
             };
 
@@ -826,17 +953,17 @@ impl Scheduler {
     }
 
     fn update_tray_state(&self, conn: &Connection) {
-        let state = self.queue.lock().unwrap().snapshot();
-        let has_current = state.current_reminder_id.is_some();
-        let has_pending = state.pending_count > 0;
-
-        if crate::commands::all_reminders_paused(conn)
+        let suppressed = crate::commands::all_reminders_paused(conn)
             || crate::commands::setting_timestamp(conn, crate::commands::SYSTEM_PAUSED_AT_KEY)
                 .is_some()
-            || resolve_dnd_decision(conn, Utc::now(), is_foreground_window_fullscreen()).is_some()
-        {
+            || resolve_dnd_decision(conn, Utc::now(), is_foreground_window_fullscreen()).is_some();
+        self.set_tray_state(suppressed);
+    }
+
+    fn set_tray_state(&self, suppressed: bool) {
+        if suppressed {
             crate::set_tray_visual_state(&self.app, crate::TrayVisualState::Muted);
-        } else if has_current || has_pending {
+        } else if self.queue.lock().unwrap().has_work() {
             crate::set_tray_visual_state(&self.app, crate::TrayVisualState::Alert);
         } else {
             crate::set_tray_visual_state(&self.app, crate::TrayVisualState::Idle);
@@ -857,6 +984,7 @@ impl Scheduler {
             return Err("通知已取消".into());
         }
         let state = queue.snapshot();
+        drop(queue);
         let payload = NotificationData {
             queue_revision: state.queue_revision,
             pending_count: state.pending_count,
@@ -940,13 +1068,20 @@ impl Scheduler {
     }
 
     fn emit_queue_state(&self) {
-        let state = self.queue.lock().unwrap().snapshot();
-        let _ = self.app.emit("notification:queue-updated", state);
+        let update = self.queue.lock().unwrap().take_update();
+        if let Some(state) = update {
+            let _ = self.app.emit("notification:queue-updated", state);
+        }
     }
 
     fn finish_due_action(&self) {
+        if self.queue.lock().unwrap().current.is_none() {
+            return;
+        }
         let db = self.app.state::<Database>();
-        let conn = db.conn.lock().unwrap();
+        let Ok(conn) = db.connection() else {
+            return;
+        };
         if crate::commands::all_reminders_paused(&conn)
             || crate::commands::setting_timestamp(&conn, crate::commands::SYSTEM_PAUSED_AT_KEY)
                 .is_some()
@@ -994,161 +1129,84 @@ impl Scheduler {
 
     async fn run_loop(app: AppHandle, running: Arc<AsyncMutex<bool>>, scheduler: Scheduler) {
         let mut tick_interval = interval(Duration::from_secs(1));
-
+        tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut read_failed = false;
         loop {
             tick_interval.tick().await;
-
-            {
-                let r = running.lock().await;
-                if !*r {
-                    break;
-                }
+            if !*running.lock().await {
+                break;
             }
-
-            if let Some(power) = app.try_state::<PowerMonitor>() {
-                power.refresh();
+            if scheduler.refresh_power().is_err() {
+                continue;
             }
+            // 本轮的运行状态、托盘和到期检查共用一次查询。入队和原生窗口派发时再核实。
             let db = app.state::<Database>();
-            {
-                let conn = db.conn.lock().unwrap();
-                if let Ok(overview) = crate::commands::read_reminder_overview(&conn, &scheduler) {
+            let overview = db
+                .connection()
+                .and_then(|conn| crate::commands::read_reminder_overview(&conn, &scheduler));
+            let reminders = match overview {
+                Ok(overview) => {
+                    read_failed = false;
                     let _ = app.emit("reminders:state", &overview.runtime);
+                    scheduler.set_tray_state(overview.runtime.suppression.is_some());
+                    if overview.runtime.all_paused {
+                        continue;
+                    }
+                    overview.reminders
                 }
-                scheduler.update_tray_state(&conn);
-            }
-            if are_all_reminders_paused(&db) {
-                continue;
-            }
-
-            if app
-                .try_state::<PowerMonitor>()
-                .map(|monitor| monitor.is_paused())
-                .unwrap_or(false)
-            {
-                continue;
-            }
+                Err(error) => {
+                    if !read_failed {
+                        crate::app_log::warn(format!(
+                            "读取提醒概览失败，逐条检查到期提醒并在下轮重试：{error}"
+                        ));
+                    }
+                    read_failed = true;
+                    let Ok(conn) = db.connection() else {
+                        continue;
+                    };
+                    if crate::commands::all_reminders_paused(&conn)
+                        || crate::commands::setting_timestamp(
+                            &conn,
+                            crate::commands::SYSTEM_PAUSED_AT_KEY,
+                        )
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    let Ok(due) = fallback_due_reminders(&conn, Utc::now()) else {
+                        continue;
+                    };
+                    due
+                }
+            };
 
             scheduler.finish_due_action();
             scheduler.show_next_notification();
             let now = Utc::now();
-
-            let reminders = {
-                let conn = db.conn.lock().unwrap();
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, name, reminder_type, icon, message, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, next_trigger
-                             FROM reminders
-                             WHERE enabled = 1 AND next_trigger IS NOT NULL",
-                    )
-                    .unwrap();
-
-                stmt.query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, i32>(6)? != 0,
-                        row.get::<_, i32>(7)? != 0,
-                        row.get::<_, String>(8)?,
-                        row.get::<_, String>(9)?,
-                        row.get::<_, i64>(10)?,
-                        row.get::<_, String>(11)?,
-                        row.get::<_, String>(12)?,
-                    ))
-                })
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap()
-            };
-
-            for (
-                id,
-                name,
-                reminder_type,
-                icon,
-                message,
-                break_duration_minutes,
-                break_notification_enabled,
-                action_enabled,
-                action_title,
-                action_message,
-                action_duration_seconds,
-                action_completion_mode,
-                next_trigger_str,
-            ) in &reminders
-            {
-                let next_trigger =
-                    chrono::NaiveDateTime::parse_from_str(next_trigger_str, "%Y-%m-%dT%H:%M:%S");
-
-                if let Ok(next_trigger_naive) = next_trigger {
-                    let next_trigger_utc = next_trigger_naive.and_utc();
-                    let remaining = (next_trigger_utc - now).num_seconds();
-
-                    if remaining <= 0 {
-                        let _ = app.emit(
-                            "timer:tick",
-                            TimerTick {
-                                reminder_id: id.clone(),
-                                remaining_seconds: 0,
-                            },
-                        );
-                        {
-                            let mut active = scheduler.active_reminders.lock().unwrap();
-                            if active.contains(id) {
-                                continue;
-                            }
-                            active.insert(id.clone());
-                        }
-
-                        let event = ReminderTriggered {
-                            reminder_id: id.clone(),
-                            name: name.clone(),
-                            icon: icon.clone(),
-                            reminder_type: reminder_type.clone(),
-                            break_duration_minutes: *break_duration_minutes,
-                            break_notification_enabled: *break_notification_enabled,
-                            action_enabled: *action_enabled,
-                            action_title: action_title.clone(),
-                            action_message: action_message.clone(),
-                            action_duration_seconds: *action_duration_seconds,
-                            action_completion_mode: action_completion_mode.clone(),
-                            message: message.clone(),
-                        };
-                        let _ = app.emit("reminder:triggered", &event);
-
-                        let notification = NotificationData {
-                            queue_revision: 0,
-                            notification_id: uuid::Uuid::new_v4().to_string(),
-                            reminder_id: id.clone(),
-                            name: name.clone(),
-                            icon: icon.clone(),
-                            reminder_type: reminder_type.clone(),
-                            message: message.clone(),
-                            break_duration_minutes: *break_duration_minutes,
-                            break_notification_enabled: *break_notification_enabled,
-                            action_enabled: *action_enabled,
-                            action_title: action_title.clone(),
-                            action_title_is_default: false,
-                            action_message: action_message.clone(),
-                            action_duration_seconds: *action_duration_seconds,
-                            action_completion_mode: action_completion_mode.clone(),
-                            pending_count: 0,
-                        };
-
-                        if scheduler.enqueue_notification(notification).is_err() {
-                            scheduler.clear_active(id);
-                            scheduler.update_tray_state(&db.conn.lock().unwrap());
-                        }
-                    } else {
-                        let tick = TimerTick {
-                            reminder_id: id.clone(),
-                            remaining_seconds: remaining,
-                        };
-                        let _ = app.emit("timer:tick", &tick);
-                    }
+            for reminder in reminders {
+                if !reminder.enabled
+                    || reminder
+                        .next_trigger
+                        .as_deref()
+                        .and_then(|value| crate::settings::timestamp(value).ok())
+                        .is_none_or(|time| time > now)
+                {
+                    continue;
+                }
+                let id = reminder.id.clone();
+                if !scheduler
+                    .active_reminders
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone())
+                {
+                    continue;
+                }
+                let notification =
+                    NotificationData::new(reminder, uuid::Uuid::new_v4().to_string());
+                if let Err(error) = scheduler.enqueue_notification(notification) {
+                    scheduler.clear_active(&id);
+                    crate::app_log::warn(format!("提醒入队失败，将重试：{error}"));
                 }
             }
         }
@@ -1202,8 +1260,15 @@ impl Scheduler {
                         crate::app_log::error(format!("定时器工作循环崩溃，准备重启：{error}"));
                         {
                             let db = app.state::<Database>();
-                            let conn = db.conn.lock().unwrap();
-                            let _ = scheduler.clear_all_active(&conn);
+                            scheduler.active_reminders.clear_poison();
+                            scheduler.queue.clear_poison();
+                            scheduler.next_notification_at.clear_poison();
+                            let cleanup = db
+                                .connection()
+                                .and_then(|conn| scheduler.clear_all_active(&conn));
+                            if let Err(error) = cleanup {
+                                crate::app_log::error(format!("定时器异常后清理通知失败：{error}"));
+                            }
                         }
                         sleep(Duration::from_secs(2)).await;
                     }
@@ -1227,6 +1292,133 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_queue_emits_nothing_and_each_change_is_sent_once() {
+        let mut queue = NotificationQueue::default();
+        for _ in 0..60 {
+            assert!(!queue.has_work());
+            assert!(!queue.remove("absent"));
+            assert!(queue.take_update().is_none());
+        }
+        queue.current = Some(NotificationIdentity {
+            reminder_id: "drink".into(),
+            notification_id: "one".into(),
+        });
+        queue.revision += 1;
+        assert!(queue.has_work());
+        assert_eq!(
+            queue
+                .take_update()
+                .unwrap()
+                .current_notification_id
+                .as_deref(),
+            Some("one")
+        );
+        assert!(queue.take_update().is_none());
+        assert!(queue.remove("drink"));
+        assert!(queue
+            .take_update()
+            .unwrap()
+            .current_notification_id
+            .is_none());
+        assert!(queue.take_update().is_none());
+    }
+
+    #[test]
+    fn late_window_recovers_only_the_live_instance_with_frozen_progress() {
+        let db = Database::in_memory();
+        let mut conn = db.conn.lock().unwrap();
+        crate::initialize_default_reminders(&mut conn, "zh-CN").unwrap();
+        let now = crate::settings::timestamp("2026-12-26T10:00:00").unwrap();
+        let reminder = crate::commands::get_reminder_by_id(&conn, "default-rest").unwrap();
+        let mut queue = NotificationQueue {
+            revision: 7,
+            current: Some(NotificationIdentity {
+                reminder_id: reminder.id.clone(),
+                notification_id: "first".into(),
+            }),
+            ..Default::default()
+        };
+        crate::lifecycle::shown(&conn, &reminder.id, "first", now).unwrap();
+        let original = queue.current_data(&conn, now).unwrap().unwrap();
+        assert!(original.visible && !original.system_paused);
+        assert_eq!(original.action_remaining_seconds, None);
+        assert_eq!(original.notification_id, "first");
+        assert_eq!(original.queue_revision, 7);
+        crate::lifecycle::respond(&conn, &reminder, "first", "completed", None, now).unwrap();
+        queue.current_hidden_for_fullscreen = true;
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('system_paused_at', '2026-12-26T10:00:05')", []).unwrap();
+        let later = now + ChronoDuration::minutes(10);
+        let restored = queue.current_data(&conn, later).unwrap().unwrap();
+        assert!(!restored.visible && restored.system_paused);
+        assert_eq!(
+            restored.action_duration_seconds,
+            reminder.action_duration_seconds
+        );
+        assert_eq!(
+            restored.action_remaining_seconds,
+            Some(reminder.action_duration_seconds - 5)
+        );
+        assert_eq!(restored.notification_id, original.notification_id);
+        assert_eq!(restored.queue_revision, original.queue_revision);
+        conn.execute("DELETE FROM settings WHERE key = 'system_paused_at'", [])
+            .unwrap();
+        assert!(queue.current_data(&conn, later).unwrap().is_none());
+        crate::lifecycle::finish(&conn, &reminder, "first", false, later).unwrap();
+        crate::lifecycle::shown(&conn, &reminder.id, "second", later).unwrap();
+        assert!(queue.current_data(&conn, later).unwrap().is_none());
+        queue.current.as_mut().unwrap().notification_id = "second".into();
+        queue.current_completed_until = Some(std::time::Instant::now());
+        assert!(queue.current_data(&conn, later).unwrap().is_none());
+    }
+
+    #[test]
+    fn malformed_record_cannot_block_another_due_reminder() {
+        let db = Database::in_memory();
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO reminders (id, name, interval_minutes, enabled, next_trigger, created_at, updated_at)
+             VALUES ('malformed', '异常', 'broken', 1, '2026-12-26T09:00:00', '', ''),
+                    ('valid', '正常', 10, 1, '2026-12-26T10:00:00', '', ''),
+                    ('later', '未到期', 10, 1, '2026-12-26T11:00:00', '', ''),
+                    ('disabled', '停用', 10, 0, '2026-12-26T09:00:00', '', '')"
+        ).unwrap();
+        let now = crate::settings::timestamp("2026-12-26T10:00:00").unwrap();
+        let reminders = fallback_due_reminders(&conn, now).unwrap();
+        assert_eq!(reminders.len(), 1);
+        assert_eq!(reminders[0].id, "valid");
+    }
+
+    #[test]
+    fn supervisor_rolls_back_an_abandoned_transaction_before_reusing_the_lock() {
+        let db = Database::in_memory();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let conn = db.conn.lock().unwrap();
+                conn.execute_batch(
+                    "BEGIN; INSERT INTO settings (key, value) VALUES ('partial', '1');",
+                )
+                .unwrap();
+                panic!("模拟工作线程在事务中异常退出");
+            });
+            assert!(worker.join().is_err());
+        });
+        assert!(db.conn.is_poisoned());
+        let conn = db.connection().unwrap();
+        assert!(conn.is_autocommit());
+        assert!(!db.conn.is_poisoned());
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'partial'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        drop(conn);
+        assert!(db.conn.lock().is_ok());
+    }
 
     #[test]
     fn a_new_notification_for_the_same_reminder_rejects_the_old_response() {
@@ -1401,6 +1593,9 @@ mod tests {
         crate::initialize_default_reminders(&mut conn, "zh-CN").unwrap();
         let mut data = NotificationData {
             queue_revision: 5,
+            action_remaining_seconds: None,
+            visible: true,
+            system_paused: false,
             notification_id: "already-queued".into(),
             reminder_id: "default-rest".into(),
             name: "old title".into(),

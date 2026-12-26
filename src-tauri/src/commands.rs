@@ -1,10 +1,10 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -13,6 +13,11 @@ use uuid::Uuid;
 use crate::db::Database;
 use crate::models::*;
 use crate::scheduler::Scheduler;
+
+mod identity;
+#[cfg(test)]
+mod regression;
+mod restore;
 
 pub(crate) const ALL_REMINDERS_PAUSED_KEY: &str = "all_reminders_paused";
 const ALL_REMINDERS_PAUSED_AT_KEY: &str = "all_reminders_paused_at";
@@ -514,6 +519,16 @@ fn validate_action_duration_seconds(seconds: i64) -> Result<(), String> {
     Ok(())
 }
 
+struct BreakSettings {
+    break_duration_minutes: i64,
+    break_notification_enabled: bool,
+    action_enabled: bool,
+    action_title: String,
+    action_message: String,
+    action_duration_seconds: i64,
+    action_completion_mode: String,
+}
+
 fn normalize_break_settings(
     reminder_type: &str,
     break_duration_minutes: i64,
@@ -522,7 +537,7 @@ fn normalize_break_settings(
     action_title: String,
     action_message: String,
     action_duration_seconds: i64,
-) -> Result<(i64, bool, bool, String, String, i64, String), String> {
+) -> Result<BreakSettings, String> {
     if !matches!(
         reminder_type,
         "rest" | "eye_care" | "drink" | "stand" | "custom"
@@ -531,30 +546,27 @@ fn normalize_break_settings(
     {
         return Err(crate::errors::code("invalidReminder"));
     }
-    // Resolve legacy defaults at the input boundary; an explicit false always wins.
+    // 旧配置在输入时补齐默认值，明确关闭行动的设置始终优先。
     if action_enabled {
         validate_action_duration_seconds(action_duration_seconds)?;
         if reminder_type == "rest" {
             validate_break_duration_minutes(break_duration_minutes)?;
         }
     }
-    Ok((
-        if reminder_type == "rest" && action_enabled {
-            break_duration_minutes
-        } else {
-            0
-        },
-        reminder_type == "rest" && action_enabled,
+    let is_break = reminder_type == "rest" && action_enabled;
+    Ok(BreakSettings {
+        break_duration_minutes: if is_break { break_duration_minutes } else { 0 },
+        break_notification_enabled: is_break,
         action_enabled,
-        action_title.trim().to_string(),
-        action_message.trim().to_string(),
-        if action_enabled {
+        action_title: action_title.trim().to_string(),
+        action_message: action_message.trim().to_string(),
+        action_duration_seconds: if action_enabled {
             action_duration_seconds
         } else {
             0
         },
-        "auto".to_string(),
-    ))
+        action_completion_mode: "auto".to_string(),
+    })
 }
 
 fn validate_response_action(action: &str) -> Result<(), String> {
@@ -594,73 +606,8 @@ pub(crate) fn get_reminder_by_id(conn: &Connection, id: &str) -> Result<Reminder
     .map_err(|e| e.to_string())
 }
 
-fn resolve_local_datetime(date: NaiveDate) -> Result<chrono::DateTime<Local>, String> {
-    let naive = date
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| crate::errors::code("invalidDate"))?;
-
-    match Local.from_local_datetime(&naive) {
-        LocalResult::Single(value) => Ok(value),
-        LocalResult::Ambiguous(value, _) => Ok(value),
-        LocalResult::None => Err(crate::errors::code("invalidDate")),
-    }
-}
-
-fn local_day_bounds_utc(date: NaiveDate) -> Result<(String, String), String> {
-    let next_date = date
-        .checked_add_signed(Duration::days(1))
-        .ok_or_else(|| crate::errors::code("invalidDate"))?;
-    let start = resolve_local_datetime(date)?
-        .with_timezone(&Utc)
-        .format("%Y-%m-%dT%H:%M:%S")
-        .to_string();
-    let end = resolve_local_datetime(next_date)?
-        .with_timezone(&Utc)
-        .format("%Y-%m-%dT%H:%M:%S")
-        .to_string();
-
-    Ok((start, end))
-}
-
-fn parse_utc_timestamp_to_local_date(value: &str) -> Option<NaiveDate> {
-    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
-        .ok()
-        .map(|timestamp| timestamp.and_utc().with_timezone(&Local).date_naive())
-}
-
 fn collect_export_data(conn: &Connection) -> Result<ExportData, String> {
-    let mut stmt = conn
-        .prepare("SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields FROM reminders ORDER BY created_at")
-        .map_err(|e| e.to_string())?;
-
-    let reminders = stmt
-        .query_map([], |row| {
-            Ok(Reminder {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                reminder_type: row.get(2)?,
-                icon: row.get(3)?,
-                message: row.get(4)?,
-                interval_minutes: row.get(5)?,
-                break_duration_minutes: row.get(6)?,
-                break_notification_enabled: row.get::<_, i32>(7)? != 0,
-                action_enabled: row.get::<_, i32>(8)? != 0,
-                action_title: row.get(9)?,
-                action_message: row.get(10)?,
-                action_duration_seconds: row.get(11)?,
-                action_completion_mode: row.get(12)?,
-                enabled: row.get::<_, i32>(13)? != 0,
-                next_trigger: row.get(14)?,
-                created_at: row.get(15)?,
-                updated_at: row.get(16)?,
-                template_fields: row
-                    .get::<_, Option<String>>(17)?
-                    .map(|value| serde_json::from_str(&value).unwrap_or_default()),
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+    let reminders = read_reminders(conn)?;
 
     let mut logs_stmt = conn
         .prepare(
@@ -696,14 +643,16 @@ fn collect_export_data(conn: &Connection) -> Result<ExportData, String> {
         .collect::<Result<HashMap<String, String>, _>>()
         .map_err(|e| e.to_string())?;
 
-    Ok(ExportData {
+    let mut data = ExportData {
         version: "1.2".to_string(),
         exported_at: now_utc_string(),
         reminders,
         logs,
         settings,
         frontend_settings: None,
-    })
+    };
+    identity::normalize_backup(&mut data)?;
+    Ok(data)
 }
 
 fn validate_import_data(data: &ExportData) -> Result<(), String> {
@@ -795,61 +744,6 @@ fn validate_import_data(data: &ExportData) -> Result<(), String> {
     Ok(())
 }
 
-fn repair_imported_reminder_schedule(conn: &Connection) -> Result<(), String> {
-    let now = Utc::now();
-    if all_reminders_paused(conn)
-        && setting_timestamp(conn, ALL_REMINDERS_PAUSED_AT_KEY).is_none_or(|start| start > now)
-    {
-        conn.execute(
-            "INSERT OR REPLACE INTO settings VALUES (?1, ?2)",
-            (
-                ALL_REMINDERS_PAUSED_AT_KEY,
-                now.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            ),
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    let reference = schedule_base(conn, now);
-    let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, interval_minutes, next_trigger
-             FROM reminders
-             WHERE enabled = 1",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let reminders: Vec<(String, i64, Option<String>)> = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    for (id, interval_minutes, next_trigger) in reminders {
-        let should_reset = match next_trigger {
-            Some(value) => NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S")
-                .map(|timestamp| timestamp.and_utc() <= reference)
-                .unwrap_or(true),
-            None => true,
-        };
-
-        if !should_reset {
-            continue;
-        }
-
-        let new_next = build_next_trigger_for_state_at(conn, interval_minutes, now);
-
-        conn.execute(
-            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
-            (&new_next, &now_str, &id),
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    Ok(())
-}
-
 fn get_backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let backup_dir = app_data_dir.join("backups");
@@ -857,20 +751,50 @@ fn get_backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(backup_dir)
 }
 
-fn prune_backup_files(backup_dir: &PathBuf, keep_count: usize) -> Result<(), String> {
-    let mut backup_files = std::fs::read_dir(backup_dir)
+fn is_import_snapshot(path: &Path) -> bool {
+    let Some(name) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("before-import-"))
+        .and_then(|name| name.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    let Some((stamp, id)) = name.split_at_checked(15) else {
+        return false;
+    };
+    let Some(id) = id.strip_prefix('-') else {
+        return false;
+    };
+    NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").is_ok()
+        && Uuid::parse_str(id)
+            .is_ok_and(|parsed| parsed.to_string() == id && parsed.get_version_num() == 4)
+}
+
+fn prune_backup_files(backup_dir: &Path, newest: &Path, keep_count: usize) -> Result<(), String> {
+    // 只清理能确认来源和修改时间的文件。系统回拨或同秒写入时也要保住本次快照。
+    let mut candidates = std::fs::read_dir(backup_dir)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("json"))
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path == newest || !is_import_snapshot(&path) {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((metadata.modified().ok()?, path))
+        })
         .collect::<Vec<_>>();
-
-    backup_files.sort_by_key(|entry| entry.metadata().and_then(|value| value.modified()).ok());
-
-    let remove_count = backup_files.len().saturating_sub(keep_count);
-    for entry in backup_files.into_iter().take(remove_count) {
-        std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+    candidates.sort_unstable();
+    let remove_count = candidates
+        .len()
+        .saturating_sub(keep_count.saturating_sub(1));
+    for (_, path) in candidates.into_iter().take(remove_count) {
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
     }
-
     Ok(())
 }
 
@@ -887,7 +811,7 @@ fn create_import_backup(app: &AppHandle, conn: &Connection) -> Result<String, St
     validate_backup_content_size(&snapshot_json)?;
 
     std::fs::write(&backup_path, snapshot_json).map_err(|e| e.to_string())?;
-    prune_backup_files(&backup_dir, 10)?;
+    prune_backup_files(&backup_dir, &backup_path, 10)?;
 
     Ok(backup_path.to_string_lossy().into_owned())
 }
@@ -895,7 +819,7 @@ fn create_import_backup(app: &AppHandle, conn: &Connection) -> Result<String, St
 /// 获取所有提醒
 #[tauri::command]
 pub fn get_reminders(db: State<'_, Database>) -> Result<Vec<Reminder>, String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     read_reminders(&conn)
 }
 
@@ -938,7 +862,7 @@ fn read_reminders(conn: &Connection) -> Result<Vec<Reminder>, String> {
 
 #[derive(Serialize)]
 pub struct ReminderOverview {
-    reminders: Vec<Reminder>,
+    pub(crate) reminders: Vec<Reminder>,
     #[serde(flatten)]
     pub runtime: RuntimeSnapshot,
 }
@@ -953,8 +877,8 @@ pub struct ReminderRuntime {
 #[derive(Serialize)]
 pub struct RuntimeSnapshot {
     revision: u64,
-    all_paused: bool,
-    suppression: Option<ReminderRuntime>,
+    pub(crate) all_paused: bool,
+    pub(crate) suppression: Option<ReminderRuntime>,
     countdowns: HashMap<String, i64>,
     states: HashMap<String, ReminderRuntime>,
 }
@@ -966,7 +890,7 @@ pub fn get_reminder_overview(
     db: State<'_, Database>,
     scheduler: State<'_, Scheduler>,
 ) -> Result<ReminderOverview, String> {
-    read_reminder_overview(&db.conn.lock().unwrap(), &scheduler)
+    read_reminder_overview(&*db.connection()?, &scheduler)
 }
 
 pub(crate) fn read_reminder_overview(
@@ -1112,7 +1036,7 @@ pub fn create_reminder(
     );
     let requested_action_title = request.action_title.unwrap_or_default();
     let requested_action_message = request.action_message.unwrap_or_default();
-    let (
+    let BreakSettings {
         break_duration_minutes,
         break_notification_enabled,
         action_enabled,
@@ -1120,7 +1044,7 @@ pub fn create_reminder(
         action_message,
         action_duration_seconds,
         action_completion_mode,
-    ) = normalize_break_settings(
+    } = normalize_break_settings(
         &request.reminder_type,
         requested_break_duration,
         requested_break_notification,
@@ -1130,7 +1054,7 @@ pub fn create_reminder(
         requested_action_duration_seconds,
     )?;
 
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     let now = now_utc_string();
     let id = Uuid::new_v4().to_string();
     let enabled = request.enabled.unwrap_or(true);
@@ -1178,13 +1102,26 @@ pub fn update_reminder(
     id: String,
     request: UpdateReminderRequest,
 ) -> Result<Reminder, String> {
+    let updated = update_reminder_at(&mut *db.connection()?, &id, request, Utc::now())?;
+    if !updated.enabled || updated.id != id {
+        scheduler.release_notification(&id);
+    }
+    Ok(updated)
+}
+
+fn update_reminder_at(
+    conn: &mut Connection,
+    id: &str,
+    request: UpdateReminderRequest,
+    timestamp: DateTime<Utc>,
+) -> Result<Reminder, String> {
     if let Some(interval_minutes) = request.interval_minutes {
         validate_interval_minutes(interval_minutes)?;
     }
 
-    let conn = db.conn.lock().unwrap();
-    let now = now_utc_string();
-    let current = get_reminder_by_id(&conn, &id)?;
+    let conn = conn.transaction().map_err(|e| e.to_string())?;
+    let now = timestamp.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let current = get_reminder_by_id(&conn, id)?;
     let template_fields = crate::template::after_edit(&current, &request);
 
     let name = request.name.unwrap_or(current.name);
@@ -1207,7 +1144,7 @@ pub fn update_reminder(
     let requested_action_enabled = request.action_enabled.unwrap_or(current.action_enabled);
     let requested_action_title = request.action_title.unwrap_or(current.action_title);
     let requested_action_message = request.action_message.unwrap_or(current.action_message);
-    let (
+    let BreakSettings {
         break_duration_minutes,
         break_notification_enabled,
         action_enabled,
@@ -1215,7 +1152,7 @@ pub fn update_reminder(
         action_message,
         action_duration_seconds,
         action_completion_mode,
-    ) = normalize_break_settings(
+    } = normalize_break_settings(
         &reminder_type,
         requested_break_duration,
         requested_break_notification,
@@ -1228,9 +1165,12 @@ pub fn update_reminder(
 
     // 如果间隔改变或重新启用，重算 next_trigger
     let next_trigger = if enabled {
-        if request.interval_minutes.is_some() || (request.enabled == Some(true) && !current.enabled)
-        {
-            Some(build_next_trigger_for_state(&conn, interval_minutes))
+        if interval_minutes != current.interval_minutes || !current.enabled {
+            Some(build_next_trigger_for_state_at(
+                &conn,
+                interval_minutes,
+                timestamp,
+            ))
         } else {
             current.next_trigger
         }
@@ -1243,31 +1183,12 @@ pub fn update_reminder(
         params![&name, &reminder_type, &icon, &message, interval_minutes, break_duration_minutes, break_notification_enabled as i32, action_enabled as i32, &action_title, &action_message, action_duration_seconds, &action_completion_mode, enabled as i32, &next_trigger, &now, &id, serde_json::to_string(&template_fields).unwrap()],
     ).map_err(|e| e.to_string())?;
     if !enabled {
-        crate::lifecycle::interrupt(&conn, Some(&id), Utc::now())?;
-        scheduler.release_notification(&id);
+        crate::lifecycle::interrupt_in_transaction(&conn, Some(id), timestamp)?;
     }
-    drop(conn);
-
-    Ok(Reminder {
-        id,
-        name,
-        reminder_type,
-        icon,
-        message,
-        interval_minutes,
-        break_duration_minutes,
-        break_notification_enabled,
-        action_enabled,
-        action_title,
-        action_message,
-        action_duration_seconds,
-        action_completion_mode,
-        enabled,
-        next_trigger,
-        created_at: current.created_at,
-        updated_at: now,
-        template_fields: Some(template_fields),
-    })
+    let new_id = identity::detach(&conn, id, timestamp)?;
+    let updated = get_reminder_by_id(&conn, new_id.as_deref().unwrap_or(id))?;
+    conn.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
 }
 
 /// 删除提醒
@@ -1277,17 +1198,19 @@ pub fn delete_reminder(
     scheduler: State<'_, Scheduler>,
     id: String,
 ) -> Result<(), String> {
-    let conn = db.conn.lock().unwrap();
-    crate::lifecycle::interrupt(&conn, Some(&id), Utc::now())?;
-    conn.execute("DELETE FROM reminder_logs WHERE reminder_id = ?1", [&id])
-        .map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM reminders WHERE id = ?1", [&id])
-        .map_err(|e| e.to_string())?;
-    drop(conn);
-
+    delete_reminder_at(&mut *db.connection()?, &id, Utc::now())?;
     scheduler.release_notification(&id);
-
     Ok(())
+}
+
+fn delete_reminder_at(conn: &mut Connection, id: &str, now: DateTime<Utc>) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    crate::lifecycle::interrupt_in_transaction(&tx, Some(id), now)?;
+    tx.execute("DELETE FROM reminder_logs WHERE reminder_id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM reminders WHERE id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// 切换提醒启用/禁用
@@ -1297,7 +1220,7 @@ pub fn toggle_reminder(
     scheduler: State<'_, Scheduler>,
     id: String,
 ) -> Result<Reminder, String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     let now = now_utc_string();
     let current = get_reminder_by_id(&conn, &id)?;
 
@@ -1356,7 +1279,8 @@ pub fn respond_reminder(
     hold_notification: Option<bool>,
 ) -> Result<Option<crate::lifecycle::ActionProgress>, String> {
     validate_response_action(&action)?;
-    let conn = db.conn.lock().unwrap();
+    scheduler.refresh_power()?;
+    let conn = db.connection()?;
     validate_live_notification(&conn, &scheduler, &reminder_id, &notification_id)?;
     let current = get_reminder_by_id(&conn, &reminder_id)?;
     let result =
@@ -1392,62 +1316,10 @@ pub fn get_action_progress(
     reminder_id: String,
     notification_id: String,
 ) -> Result<Option<crate::lifecycle::ActionProgress>, String> {
-    let conn = db.conn.lock().unwrap();
+    scheduler.refresh_power()?;
+    let conn = db.connection()?;
     validate_live_notification(&conn, &scheduler, &reminder_id, &notification_id)?;
     crate::lifecycle::progress(&conn, &notification_id, Utc::now())
-}
-
-/// 获取今日统计
-#[tauri::command]
-pub fn get_daily_stats(db: State<'_, Database>) -> Result<Vec<ReminderStat>, String> {
-    let conn = db.conn.lock().unwrap();
-    read_daily_stats(&conn, Local::now().date_naive())
-}
-
-fn read_daily_stats(conn: &Connection, today: NaiveDate) -> Result<Vec<ReminderStat>, String> {
-    let (start_utc, end_utc) = local_day_bounds_utc(today)?;
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT r.id, r.name, r.icon, r.reminder_type,
-                    COUNT(CASE WHEN l.action = 'completed' THEN 1 END) as completed_count,
-                    COUNT(CASE WHEN l.action IN ('completed', 'skipped', 'timeout', 'interrupted') THEN 1 END) as total_count,
-                    COUNT(CASE WHEN l.action = 'postponed' THEN 1 END) as postponed_count
-              FROM reminders r
-             LEFT JOIN reminder_logs l ON r.id = l.reminder_id AND COALESCE(l.responded_at, l.triggered_at) >= ?1 AND COALESCE(l.responded_at, l.triggered_at) < ?2
-              GROUP BY r.id",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let stats = stmt
-        .query_map([&start_utc, &end_utc], |row| {
-            Ok(ReminderStat {
-                reminder_id: row.get(0)?,
-                name: row.get(1)?,
-                icon: row.get(2)?,
-                reminder_type: row.get(3)?,
-                completed_count: row.get(4)?,
-                total_count: row.get(5)?,
-                postponed_count: row.get(6)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    Ok(stats)
-}
-
-/// 统计数据结构
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReminderStat {
-    pub reminder_id: String,
-    pub name: String,
-    pub icon: String,
-    pub reminder_type: String,
-    pub completed_count: i64,
-    pub total_count: i64,
-    pub postponed_count: i64,
 }
 
 /// 延后提醒
@@ -1461,7 +1333,8 @@ pub fn postpone_reminder(
     minutes: i64,
 ) -> Result<(), String> {
     validate_interval_minutes(minutes)?;
-    let conn = db.conn.lock().unwrap();
+    scheduler.refresh_power()?;
+    let conn = db.connection()?;
     validate_live_notification(&conn, &scheduler, &reminder_id, &notification_id)?;
     let current = get_reminder_by_id(&conn, &reminder_id)?;
     crate::lifecycle::respond(
@@ -1487,7 +1360,8 @@ pub fn release_notification(
     notification_id: String,
     finish_break_now: Option<bool>,
 ) -> Result<(), String> {
-    let conn = db.conn.lock().unwrap();
+    scheduler.refresh_power()?;
+    let conn = db.connection()?;
     validate_live_notification(&conn, &scheduler, &reminder_id, &notification_id)?;
     if scheduler.is_completed_notification(&reminder_id, &notification_id) {
         return Ok(());
@@ -1504,41 +1378,6 @@ pub fn release_notification(
     scheduler.complete_notification(&conn, &reminder_id, &notification_id);
     let _ = app.emit("reminders:changed", ());
     Ok(())
-}
-
-fn read_all_reminders_conn(conn: &Connection) -> Result<Vec<Reminder>, String> {
-    let mut stmt = conn
-        .prepare("SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields FROM reminders ORDER BY created_at")
-        .map_err(|e| e.to_string())?;
-    let reminders = stmt
-        .query_map([], |row| {
-            Ok(Reminder {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                reminder_type: row.get(2)?,
-                icon: row.get(3)?,
-                message: row.get(4)?,
-                interval_minutes: row.get(5)?,
-                break_duration_minutes: row.get(6)?,
-                break_notification_enabled: row.get::<_, i32>(7)? != 0,
-                action_enabled: row.get::<_, i32>(8)? != 0,
-                action_title: row.get(9)?,
-                action_message: row.get(10)?,
-                action_duration_seconds: row.get(11)?,
-                action_completion_mode: row.get(12)?,
-                enabled: row.get::<_, i32>(13)? != 0,
-                next_trigger: row.get(14)?,
-                created_at: row.get(15)?,
-                updated_at: row.get(16)?,
-                template_fields: row
-                    .get::<_, Option<String>>(17)?
-                    .map(|value| serde_json::from_str(&value).unwrap_or_default()),
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok(reminders)
 }
 
 fn current_language(conn: &Connection) -> String {
@@ -1629,8 +1468,8 @@ fn apply_reminder_mode_at(
     for spec in specs {
         let exists: Option<i32> = tx
             .query_row(
-                "SELECT enabled FROM reminders WHERE id = ?1",
-                [spec.id],
+                "SELECT enabled FROM reminders WHERE id = ?1 AND reminder_type = ?2",
+                (spec.id, spec.reminder_type),
                 |row| row.get(0),
             )
             .optional()
@@ -1638,6 +1477,17 @@ fn apply_reminder_mode_at(
         let Some(enabled) = exists else {
             continue;
         };
+        let current = get_reminder_by_id(&tx, spec.id)?;
+        let mut fields = crate::template::fields(&current);
+        if spec.action_enabled {
+            // 旧版关闭倒计时时会清空文案。重新启用时，仅补回空字段及其翻译标记。
+            if current.action_title.is_empty() {
+                fields.push("action_title".into());
+            }
+            if current.action_message.is_empty() {
+                fields.push("action_message".into());
+            }
+        }
         crate::lifecycle::interrupt_in_transaction(&tx, Some(spec.id), now)?;
         tx.execute(
             "UPDATE reminders
@@ -1646,7 +1496,10 @@ fn apply_reminder_mode_at(
                  break_notification_enabled = ?3,
                  action_enabled = ?4,
                  action_duration_seconds = ?5,
-                 updated_at = ?6
+                 updated_at = ?6,
+                 action_title = CASE WHEN ?4 AND action_title = '' THEN ?8 ELSE action_title END,
+                 action_message = CASE WHEN ?4 AND action_message = '' THEN ?9 ELSE action_message END,
+                 template_fields = ?10
              WHERE id = ?7",
             (
                 spec.interval_minutes,
@@ -1656,6 +1509,9 @@ fn apply_reminder_mode_at(
                 spec.action_duration_seconds,
                 &now_str,
                 spec.id,
+                spec.action_title,
+                spec.action_message,
+                serde_json::to_string(&fields).map_err(|e| e.to_string())?,
             ),
         )
         .map_err(|e| e.to_string())?;
@@ -1670,7 +1526,7 @@ fn apply_reminder_mode_at(
     }
 
     reschedule_staggered_reminders_in_tx(&tx, &updated_ids, now)?;
-    let reminders = read_all_reminders_conn(&tx)?;
+    let reminders = read_reminders(&tx)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((updated_ids, reminders))
 }
@@ -1684,6 +1540,7 @@ fn set_standing_reminder_enabled_at(
     let language = current_language(&tx);
     let mode = current_reminder_mode(&tx);
     let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let mut should_release = identity::detach(&tx, "default-stand", now)?.is_some();
     let existing: Option<i32> = tx
         .query_row(
             "SELECT enabled FROM reminders WHERE id = 'default-stand'",
@@ -1693,7 +1550,6 @@ fn set_standing_reminder_enabled_at(
         .optional()
         .map_err(|e| e.to_string())?;
 
-    let mut should_release = false;
     match existing {
         Some(_) => {
             if !enabled {
@@ -1771,6 +1627,7 @@ fn reset_default_reminders_at(
     let mut reset_ids = Vec::with_capacity(specs.len());
 
     for spec in specs {
+        identity::detach(&tx, spec.id, now)?;
         let existing_enabled: Option<i32> = tx
             .query_row(
                 "SELECT enabled FROM reminders WHERE id = ?1",
@@ -1781,7 +1638,9 @@ fn reset_default_reminders_at(
             .map_err(|e| e.to_string())?;
 
         let target_enabled = if spec.id == "default-stand" {
-            existing_enabled.map(|v| v != 0).unwrap_or(spec.default_enabled)
+            existing_enabled
+                .map(|v| v != 0)
+                .unwrap_or(spec.default_enabled)
         } else {
             spec.default_enabled
         };
@@ -1856,7 +1715,7 @@ fn reset_default_reminders_at(
 
     crate::template::sync(&tx, &language).map_err(|e| e.to_string())?;
     reschedule_staggered_reminders_in_tx(&tx, &reset_ids, now)?;
-    let reminders = read_all_reminders_conn(&tx)?;
+    let reminders = read_reminders(&tx)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((reset_ids, reminders))
 }
@@ -1869,7 +1728,7 @@ pub fn apply_reminder_mode(
     mode: String,
 ) -> Result<Vec<Reminder>, String> {
     let (affected_ids, reminders) = {
-        let mut conn = db.conn.lock().unwrap();
+        let mut conn = db.connection()?;
         apply_reminder_mode_at(&mut conn, &mode, Utc::now())?
     };
     for id in &affected_ids {
@@ -1888,7 +1747,7 @@ pub fn set_standing_reminder_enabled(
     enabled: bool,
 ) -> Result<Reminder, String> {
     let (should_release, reminder) = {
-        let mut conn = db.conn.lock().unwrap();
+        let mut conn = db.connection()?;
         set_standing_reminder_enabled_at(&mut conn, enabled, Utc::now())?
     };
     if should_release {
@@ -1906,7 +1765,7 @@ pub fn reset_default_reminders(
     mode: Option<String>,
 ) -> Result<Vec<Reminder>, String> {
     let (affected_ids, reminders) = {
-        let mut conn = db.conn.lock().unwrap();
+        let mut conn = db.connection()?;
         reset_default_reminders_at(&mut conn, mode.as_deref(), Utc::now())?
     };
     for id in &affected_ids {
@@ -1934,7 +1793,7 @@ pub fn save_settings(
     db: State<'_, Database>,
     settings: HashMap<String, String>,
 ) -> Result<(), String> {
-    crate::settings::save_batch(&mut db.conn.lock().unwrap(), &settings)?;
+    crate::settings::save_batch(&mut *db.connection()?, &settings)?;
     if let Some(language) = settings.get("language") {
         crate::refresh_tray_menu_text(&app, language);
     }
@@ -1946,7 +1805,7 @@ pub fn save_settings(
 /// 获取设置
 #[tauri::command]
 pub fn get_setting(db: State<'_, Database>, key: String) -> Result<Option<String>, String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     let result = conn.query_row("SELECT value FROM settings WHERE key = ?1", [&key], |row| {
         row.get::<_, String>(0)
     });
@@ -1963,7 +1822,7 @@ pub fn get_setting(db: State<'_, Database>, key: String) -> Result<Option<String
 pub fn get_all_settings(
     db: State<'_, Database>,
 ) -> Result<std::collections::HashMap<String, String>, String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     let mut stmt = conn
         .prepare("SELECT key, value FROM settings")
         .map_err(|e| e.to_string())?;
@@ -1984,234 +1843,10 @@ pub fn get_platform_capabilities() -> PlatformCapabilities {
     PlatformCapabilities::current()
 }
 
-/// 趋势统计数据
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrendStat {
-    pub date: String,
-    pub completed_count: i64,
-    pub total_count: i64,
-    pub postponed_count: i64,
-}
-
-/// 连续打卡天数
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StreakInfo {
-    pub reminder_id: String,
-    pub name: String,
-    pub icon: String,
-    pub reminder_type: String,
-    pub current_streak: i64,
-    pub max_streak: i64,
-}
-
-#[derive(Serialize)]
-pub struct StatisticsSnapshot {
-    daily: Vec<ReminderStat>,
-    trend: Vec<TrendStat>,
-    streaks: Vec<StreakInfo>,
-}
-
-#[tauri::command]
-pub fn get_statistics(
-    db: State<'_, Database>,
-    days: Option<i64>,
-) -> Result<StatisticsSnapshot, String> {
-    let conn = db.conn.lock().unwrap();
-    let today = Local::now().date_naive();
-    Ok(StatisticsSnapshot {
-        daily: read_daily_stats(&conn, today)?,
-        trend: read_trend_stats(&conn, days.unwrap_or(7), today)?,
-        streaks: read_streak_stats(&conn, today)?,
-    })
-}
-
-/// 获取趋势统计（过去 N 天）
-#[tauri::command]
-pub fn get_trend_stats(
-    db: State<'_, Database>,
-    days: Option<i64>,
-) -> Result<Vec<TrendStat>, String> {
-    let conn = db.conn.lock().unwrap();
-    read_trend_stats(&conn, days.unwrap_or(7), Local::now().date_naive())
-}
-
-fn read_trend_stats(
-    conn: &Connection,
-    days: i64,
-    end_date: NaiveDate,
-) -> Result<Vec<TrendStat>, String> {
-    let days = days.clamp(1, 365);
-    let start_date = end_date
-        .checked_sub_signed(Duration::days(days - 1))
-        .ok_or_else(|| crate::errors::code("invalidDate"))?;
-    let (start_utc, _) = local_day_bounds_utc(start_date)?;
-    let (_, end_utc) = local_day_bounds_utc(end_date)?;
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(responded_at, triggered_at), action
-              FROM reminder_logs
-              WHERE COALESCE(responded_at, triggered_at) >= ?1 AND COALESCE(responded_at, triggered_at) < ?2
-              ORDER BY triggered_at",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let logs = stmt
-        .query_map([&start_utc, &end_utc], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    let mut stats_by_date: HashMap<NaiveDate, (i64, i64, i64)> = HashMap::new();
-    for (triggered_at, action) in logs {
-        if let Some(date) = parse_utc_timestamp_to_local_date(&triggered_at) {
-            let entry = stats_by_date.entry(date).or_insert((0, 0, 0));
-            if action == "completed" {
-                entry.0 += 1;
-            }
-            if matches!(
-                action.as_str(),
-                "completed" | "skipped" | "timeout" | "interrupted"
-            ) {
-                entry.1 += 1;
-            }
-            if action == "postponed" {
-                entry.2 += 1;
-            }
-        }
-    }
-
-    let mut stats = Vec::new();
-    let mut current = start_date;
-    while current <= end_date {
-        let (completed_count, total_count, postponed_count) =
-            stats_by_date.get(&current).copied().unwrap_or((0, 0, 0));
-        stats.push(TrendStat {
-            date: current.format("%Y-%m-%d").to_string(),
-            completed_count,
-            total_count,
-            postponed_count,
-        });
-        current = current
-            .checked_add_signed(Duration::days(1))
-            .ok_or_else(|| crate::errors::code("invalidDate"))?;
-    }
-
-    Ok(stats)
-}
-
-/// 获取连续打卡天数
-#[tauri::command]
-pub fn get_streak_stats(db: State<'_, Database>) -> Result<Vec<StreakInfo>, String> {
-    let conn = db.conn.lock().unwrap();
-    read_streak_stats(&conn, Local::now().date_naive())
-}
-
-fn read_streak_stats(conn: &Connection, today: NaiveDate) -> Result<Vec<StreakInfo>, String> {
-    // Historical achievements are independent of the current enabled switch.
-    let mut stmt = conn
-        .prepare(
-            "SELECT r.id, r.name, r.icon, r.reminder_type
-             FROM reminders r",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let reminders: Vec<(String, String, String, String)> = stmt
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    let mut results = Vec::new();
-
-    for (id, name, icon, reminder_type) in reminders {
-        // 查询每个提醒的完成记录
-        let mut log_stmt = conn
-            .prepare(
-                "SELECT COALESCE(responded_at, triggered_at), action
-                 FROM reminder_logs
-                  WHERE reminder_id = ?1
-                  ORDER BY triggered_at",
-            )
-            .map_err(|e| e.to_string())?;
-
-        let logs: Vec<(String, String)> = log_stmt
-            .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-
-        let mut completed_dates = BTreeSet::new();
-        for (triggered_at, action) in logs {
-            if action != "completed" {
-                continue;
-            }
-
-            if let Some(date) = parse_utc_timestamp_to_local_date(&triggered_at) {
-                if date <= today {
-                    completed_dates.insert(date);
-                }
-            }
-        }
-
-        let mut current_streak = 0i64;
-        let mut current_date = if completed_dates.contains(&today) {
-            today
-        } else {
-            today
-                .pred_opt()
-                .ok_or_else(|| crate::errors::code("invalidDate"))?
-        };
-        while completed_dates.contains(&current_date) {
-            current_streak += 1;
-            let Some(previous_date) = current_date.checked_sub_signed(Duration::days(1)) else {
-                break;
-            };
-            current_date = previous_date;
-        }
-
-        let mut max_streak = 0i64;
-        let mut temp_streak = 0i64;
-        let mut previous_date: Option<NaiveDate> = None;
-        for date in &completed_dates {
-            if let Some(last_date) = previous_date {
-                let next_expected = last_date
-                    .checked_add_signed(Duration::days(1))
-                    .ok_or_else(|| crate::errors::code("invalidDate"))?;
-                if *date == next_expected {
-                    temp_streak += 1;
-                } else {
-                    max_streak = max_streak.max(temp_streak);
-                    temp_streak = 1;
-                }
-            } else {
-                temp_streak = 1;
-            }
-            previous_date = Some(*date);
-        }
-        max_streak = max_streak.max(temp_streak);
-
-        results.push(StreakInfo {
-            reminder_id: id,
-            name,
-            icon,
-            reminder_type,
-            current_streak,
-            max_streak,
-        });
-    }
-
-    Ok(results)
-}
-
 /// 清理旧日志（保留指定天数）
 #[tauri::command]
 pub fn cleanup_old_logs(db: State<'_, Database>, keep_days: Option<i64>) -> Result<i64, String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     let keep_days = keep_days.unwrap_or(90);
     let cutoff_date = (Utc::now() - chrono::Duration::days(keep_days))
         .format("%Y-%m-%d")
@@ -2283,6 +1918,8 @@ fn prepare_import_data(mut data: ExportData) -> Result<ExportData, String> {
             data.settings.entry(key.to_string()).or_insert(text);
         }
     }
+    identity::normalize_backup(&mut data)?;
+    restore::normalize_legacy_dnd(&mut data)?;
     validate_import_data(&data)?;
     let normalize = |value: &str| {
         crate::settings::timestamp(value).map(|t| t.format("%Y-%m-%dT%H:%M:%S").to_string())
@@ -2387,7 +2024,7 @@ pub struct ImportResult {
 /// 导出所有数据
 #[tauri::command]
 pub fn export_data(db: State<'_, Database>) -> Result<ExportData, String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     collect_export_data(&conn)
 }
 
@@ -2403,7 +2040,7 @@ fn import_reminders(
     };
 
     for reminder in reminders {
-        let (
+        let BreakSettings {
             break_duration_minutes,
             break_notification_enabled,
             action_enabled,
@@ -2411,7 +2048,7 @@ fn import_reminders(
             action_message,
             action_duration_seconds,
             action_completion_mode,
-        ) = normalize_break_settings(
+        } = normalize_break_settings(
             &reminder.reminder_type,
             reminder.break_duration_minutes,
             reminder.break_notification_enabled,
@@ -2464,118 +2101,10 @@ pub fn import_data(
     })?)?;
 
     let mode = mode.unwrap_or_default();
-    let mut conn = db.conn.lock().unwrap();
+    let mut conn = db.connection()?;
     let backup_path = create_import_backup(&app, &conn)?;
-    let previous_language =
-        crate::template::ensure_language(&conn, "en-US").map_err(|e| e.to_string())?;
-    let live_system_pause = setting_timestamp(&conn, SYSTEM_PAUSED_AT_KEY);
-    let live_boot_marker = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'last_boot_marker'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .ok();
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-    crate::lifecycle::interrupt_in_transaction(&tx, None, Utc::now())?;
-    if matches!(mode, ImportMode::Replace) {
-        tx.execute("DELETE FROM reminder_logs", [])
-            .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM reminders", [])
-            .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM settings", [])
-            .map_err(|e| e.to_string())?;
-    }
-
-    import_reminders(&tx, &data.reminders, &mode)?;
-
-    let mut reminder_ids_stmt = tx
-        .prepare("SELECT id FROM reminders")
-        .map_err(|e| e.to_string())?;
-    let reminder_ids = reminder_ids_stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<HashSet<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    drop(reminder_ids_stmt);
-
-    let mut logs_imported = 0usize;
-    let mut skipped_logs = 0usize;
-    let log_insert_sql = if matches!(mode, ImportMode::Merge) {
-        "INSERT OR IGNORE INTO reminder_logs (id, reminder_id, action, triggered_at, responded_at) VALUES (?1, ?2, ?3, ?4, ?5)"
-    } else {
-        "INSERT INTO reminder_logs (id, reminder_id, action, triggered_at, responded_at) VALUES (?1, ?2, ?3, ?4, ?5)"
-    };
-
-    for log in &data.logs {
-        if !reminder_ids.contains(&log.reminder_id) {
-            skipped_logs += 1;
-            continue;
-        }
-
-        let affected = tx
-            .execute(
-                log_insert_sql,
-                (
-                    &log.id,
-                    &log.reminder_id,
-                    &log.action,
-                    &log.triggered_at,
-                    &log.responded_at,
-                ),
-            )
-            .map_err(|e| e.to_string())?;
-
-        if affected > 0 {
-            logs_imported += 1;
-        } else {
-            skipped_logs += 1;
-        }
-    }
-
-    let settings_insert_sql = if matches!(mode, ImportMode::Merge) {
-        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)"
-    } else {
-        "INSERT INTO settings (key, value) VALUES (?1, ?2)"
-    };
-
-    for (key, value) in &data.settings {
-        // A backup cannot describe the lock state of this running process.
-        if key == SYSTEM_PAUSED_AT_KEY || key == "last_boot_marker" {
-            continue;
-        }
-        tx.execute(settings_insert_sql, (key, value))
-            .map_err(|e| e.to_string())?;
-    }
-
-    tx.execute(
-        "DELETE FROM settings WHERE key = ?1",
-        [SYSTEM_PAUSED_AT_KEY],
-    )
-    .map_err(|e| e.to_string())?;
-    if let Some(start) = live_system_pause {
-        tx.execute(
-            "INSERT INTO settings VALUES (?1, ?2)",
-            (
-                SYSTEM_PAUSED_AT_KEY,
-                start.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            ),
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    if let Some(marker) = live_boot_marker {
-        tx.execute(
-            "INSERT OR REPLACE INTO settings VALUES ('last_boot_marker', ?1)",
-            [marker],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    let language =
-        crate::template::ensure_language(&tx, &previous_language).map_err(|e| e.to_string())?;
-    crate::template::sync(&tx, &language).map_err(|e| e.to_string())?;
-    repair_imported_reminder_schedule(&tx)?;
-    tx.commit().map_err(|e| e.to_string())?;
+    let (logs_imported, skipped_logs, settings_imported) =
+        restore::apply(&mut conn, &data, &mode, Utc::now())?;
 
     scheduler.clear_all_active(&conn)?;
     if all_reminders_paused(&conn) {
@@ -2611,7 +2140,7 @@ pub fn import_data(
         backup_path: backup_path.clone(),
         reminders_imported: data.reminders.len(),
         logs_imported,
-        settings_imported: data.settings.len(),
+        settings_imported,
         skipped_logs,
         autostart_sync_failed: autostart_warning.is_some(),
     })
@@ -2673,7 +2202,7 @@ pub fn toggle_all_reminders(
     scheduler: State<'_, Scheduler>,
     enabled: bool,
 ) -> Result<(), String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
 
     if enabled {
         resume_all_reminders(&conn)?;
@@ -2699,7 +2228,7 @@ pub fn set_temp_dnd(
     scheduler: State<'_, Scheduler>,
     minutes: i64,
 ) -> Result<(), String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     start_temp_dnd(&conn, minutes)?;
 
     scheduler.clear_all_active(&conn)?;
@@ -2716,7 +2245,7 @@ pub fn set_temp_dnd(
 pub fn get_last_triggered(
     db: State<'_, Database>,
 ) -> Result<Option<HashMap<String, String>>, String> {
-    let conn = db.conn.lock().unwrap();
+    let conn = db.connection()?;
     let result = conn.query_row(
         "SELECT r.name, r.icon, l.triggered_at
          FROM reminder_logs l
@@ -2743,6 +2272,7 @@ pub fn get_last_triggered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn failed_system_resume_rolls_back_action_and_schedule_compensation_before_retry() {
@@ -2833,76 +2363,6 @@ mod tests {
     }
 
     #[test]
-    fn statistics_keep_disabled_history_and_count_final_outcomes_on_response_day() {
-        let db = Database::in_memory();
-        let conn = db.conn.lock().unwrap();
-        conn.execute("INSERT INTO reminders (id, name, created_at, updated_at) VALUES ('one', 'One', '', '')", []).unwrap();
-        let today = Local::now().date_naive();
-        let (midnight, _) = local_day_bounds_utc(today).unwrap();
-        let before = (crate::settings::timestamp(&midnight).unwrap() - Duration::seconds(10))
-            .format("%Y-%m-%dT%H:%M:%S")
-            .to_string();
-        for (id, action) in [
-            ("one", "postponed"),
-            ("two", "postponed"),
-            ("three", "completed"),
-        ] {
-            conn.execute(
-                "INSERT INTO reminder_logs VALUES (?1, 'one', ?2, ?3, ?4)",
-                (id, action, &before, &midnight),
-            )
-            .unwrap();
-        }
-        for enabled in [true, false] {
-            conn.execute("UPDATE reminders SET enabled = ?1", [enabled])
-                .unwrap();
-            let daily = read_daily_stats(&conn, today).unwrap();
-            let trend = read_trend_stats(&conn, 1, today).unwrap();
-            assert_eq!(
-                (
-                    daily[0].completed_count,
-                    daily[0].total_count,
-                    daily[0].postponed_count
-                ),
-                (1, 1, 2)
-            );
-            assert_eq!(
-                (
-                    trend[0].completed_count,
-                    trend[0].total_count,
-                    trend[0].postponed_count
-                ),
-                (1, 1, 2)
-            );
-            assert_eq!(
-                read_streak_stats(&conn, today).unwrap()[0].current_streak,
-                1
-            );
-        }
-    }
-
-    #[test]
-    fn streak_is_retained_until_today_ends_and_includes_history_older_than_ninety_days() {
-        let db = Database::in_memory();
-        let conn = db.conn.lock().unwrap();
-        conn.execute("INSERT INTO reminders (id, name, created_at, updated_at) VALUES ('one', 'One', '', '')", []).unwrap();
-        let today = Local::now().date_naive();
-        for days in 1..=120 {
-            let date = today - Duration::days(days);
-            let (timestamp, _) = local_day_bounds_utc(date).unwrap();
-            conn.execute(
-                "INSERT INTO reminder_logs VALUES (?1, 'one', 'completed', ?1, ?1)",
-                [timestamp],
-            )
-            .unwrap();
-        }
-        let stats = read_streak_stats(&conn, today).unwrap();
-        assert_eq!((stats[0].current_streak, stats[0].max_streak), (120, 120));
-        let next = read_streak_stats(&conn, today.succ_opt().unwrap()).unwrap();
-        assert_eq!((next[0].current_streak, next[0].max_streak), (0, 120));
-    }
-
-    #[test]
     fn import_validates_legacy_frontend_settings_versions_and_log_times() {
         let db = Database::in_memory();
         let base = collect_export_data(&db.conn.lock().unwrap()).unwrap();
@@ -2967,8 +2427,11 @@ mod tests {
                     if enabled { 300 } else { 0 },
                 )
                 .unwrap();
-                assert_eq!(result.2, enabled, "{kind}");
-                assert_eq!(result.5, if enabled { 300 } else { 0 });
+                assert_eq!(result.action_enabled, enabled, "{kind}");
+                assert_eq!(
+                    result.action_duration_seconds,
+                    if enabled { 300 } else { 0 }
+                );
             }
             assert!(normalize_break_settings(
                 kind,
@@ -3661,7 +3124,7 @@ mod tests {
             ),
         )
         .unwrap();
-        repair_imported_reminder_schedule(&conn).unwrap();
+        restore::repair_schedule(&conn, start, now, &["test"]).unwrap();
         let preserved: String = conn
             .query_row("SELECT next_trigger FROM reminders", [], |row| row.get(0))
             .unwrap();
@@ -3696,7 +3159,7 @@ mod tests {
             ),
         )
         .unwrap();
-        repair_imported_reminder_schedule(&conn).unwrap();
+        restore::repair_schedule(&conn, start, now, &["test"]).unwrap();
         resume_all_reminders_at(&conn, now).unwrap();
         let next: String = conn
             .query_row("SELECT next_trigger FROM reminders", [], |row| row.get(0))

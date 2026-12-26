@@ -1,6 +1,7 @@
-use rusqlite::{Connection, Result};
+use rusqlite::{ffi, Connection, ErrorCode, Result};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 use tauri::AppHandle;
 use tauri::Manager;
 use uuid::Uuid;
@@ -8,8 +9,6 @@ use uuid::Uuid;
 /// 数据库包装器
 pub struct Database {
     pub conn: Mutex<Connection>,
-    #[allow(dead_code)]
-    db_path: PathBuf,
 }
 
 impl Database {
@@ -17,61 +16,87 @@ impl Database {
     pub(crate) fn in_memory() -> Self {
         let db = Self {
             conn: Mutex::new(Connection::open_in_memory().unwrap()),
-            db_path: PathBuf::new(),
         };
         db.migrate().unwrap();
         db
     }
 
-    /// 初始化数据库
-    pub fn init(app: &AppHandle) -> Result<Self> {
-        let db_path = Self::get_db_path(app)?;
+    // 工作线程异常退出后，先回滚尚未提交的事务再恢复锁，防止监督任务在同一把锁上再次退出。
+    pub(crate) fn connection(&self) -> std::result::Result<MutexGuard<'_, Connection>, String> {
+        match self.conn.lock() {
+            Ok(conn) => Ok(conn),
+            Err(poisoned) => {
+                let conn = poisoned.into_inner();
+                if !conn.is_autocommit() {
+                    conn.execute_batch("ROLLBACK")
+                        .map_err(|error| error.to_string())?;
+                }
+                self.conn.clear_poison();
+                crate::app_log::warn("已恢复数据库锁");
+                Ok(conn)
+            }
+        }
+    }
 
-        // 尝试打开数据库，如果损坏则重建
-        let conn = match Self::try_open(&db_path) {
+    /// 初始化数据库
+    pub fn init(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = app.path().app_data_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self::open_path(
+            &dir.join("time-remind.db"),
+            Duration::from_secs(5),
+        )?)
+    }
+
+    fn open_path(path: &Path, timeout: Duration) -> Result<Self> {
+        // 占用、权限和磁盘故障不等于文件损坏。仅由 SQLite 确认损坏后才允许隔离原库。
+        let conn = match Self::try_open(path, timeout) {
             Ok(conn) => conn,
-            Err(_) => {
-                // 数据库可能损坏，备份后重建
-                match Self::backup_corrupted(&db_path) {
-                    Ok(Some(backup_path)) => {
-                        crate::app_log::warn(format!(
-                            "数据库打开失败，已备份损坏文件：{}",
-                            backup_path.display()
-                        ));
-                    }
-                    Ok(None) => {
-                        crate::app_log::warn("数据库打开失败，未发现可备份文件");
-                    }
-                    Err(error) => {
-                        crate::app_log::error(format!("数据库损坏文件备份失败：{error}"));
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+                ) =>
+            {
+                // 仍有日志文件时保持整组文件不动，以免新库误用旧日志。
+                for suffix in ["-wal", "-shm", "-journal"] {
+                    let mut sidecar = path.as_os_str().to_owned();
+                    sidecar.push(suffix);
+                    if Path::new(&sidecar).try_exists().unwrap_or(true) {
+                        return Err(error);
                     }
                 }
-                Connection::open(&db_path)?
+                match Self::backup_corrupted(path) {
+                    Ok(Some(backup)) => {
+                        crate::app_log::warn(format!("已将损坏的数据库备份至 {}", backup.display()))
+                    }
+                    Ok(None) => return Err(error),
+                    Err(cause) => {
+                        crate::app_log::error(format!("数据库备份失败，停止重建：{cause}"));
+                        return Err(error);
+                    }
+                }
+                Self::try_open(path, timeout)?
             }
+            Err(error) => return Err(error),
         };
-
         let db = Self {
             conn: Mutex::new(conn),
-            db_path,
         };
         db.migrate()?;
         Ok(db)
     }
 
-    /// 尝试打开并验证数据库
-    fn try_open(db_path: &PathBuf) -> Result<Connection> {
-        let conn = Connection::open(db_path)?;
-
-        // 执行完整性检查
-        let integrity_check: String =
-            conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-
-        if integrity_check != "ok" {
-            return Err(rusqlite::Error::InvalidParameterName(
-                "Database integrity check failed".to_string(),
+    fn try_open(path: &Path, timeout: Duration) -> Result<Connection> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(timeout)?;
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if integrity != "ok" {
+            return Err(rusqlite::Error::SqliteFailure(
+                ffi::Error::new(ffi::SQLITE_CORRUPT),
+                Some(integrity),
             ));
         }
-
         Ok(conn)
     }
 
@@ -88,23 +113,13 @@ impl Database {
 
     /// 备份损坏的数据库
     fn backup_corrupted(db_path: &Path) -> std::io::Result<Option<PathBuf>> {
-        if db_path.exists() {
+        if db_path.try_exists()? {
             let backup_path = Self::corrupted_backup_path(db_path);
             std::fs::rename(db_path, &backup_path)?;
             return Ok(Some(backup_path));
         }
 
         Ok(None)
-    }
-
-    /// 获取数据库文件路径
-    fn get_db_path(app: &AppHandle) -> Result<PathBuf> {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .expect("failed to get app data dir");
-        std::fs::create_dir_all(&data_dir).expect("failed to create data dir");
-        Ok(data_dir.join("time-remind.db"))
     }
 
     /// 执行数据库迁移
@@ -156,6 +171,10 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_reminder_logs_outcome_at
                 ON reminder_logs(COALESCE(responded_at, triggered_at));
+
+            CREATE INDEX IF NOT EXISTS idx_completed_reminder_days
+                ON reminder_logs(reminder_id, COALESCE(responded_at, triggered_at))
+                WHERE action = 'completed';
 
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -335,6 +354,84 @@ mod tests {
             std::env::temp_dir().join(format!("time-remind-db-test-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("test dir should be created");
         dir.join(name)
+    }
+
+    #[test]
+    fn locked_database_is_never_renamed_or_replaced() {
+        let path = temp_db_path("locked.db");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE TABLE probe(n INTEGER); INSERT INTO probe VALUES(17); BEGIN EXCLUSIVE;",
+            )
+            .unwrap();
+        let result = Database::open_path(&path, Duration::from_millis(25));
+        assert!(
+            matches!(result, Err(rusqlite::Error::SqliteFailure(err, _)) if err.code == ErrorCode::DatabaseBusy)
+        );
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+        let db = Database::open_path(&path, Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT n FROM probe", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            17
+        );
+        drop(db);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn recovery_requires_confirmed_corruption_and_a_successful_backup() {
+        let path = temp_db_path("broken.db");
+        let broken = b"not a sqlite database file";
+        std::fs::write(&path, broken).unwrap();
+        let db = Database::open_path(&path, Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM reminders", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let original = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_name().to_string_lossy().contains(".corrupted."))
+            .unwrap();
+        assert_eq!(std::fs::read(original.path()).unwrap(), broken);
+        drop(db);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn corruption_with_a_sidecar_keeps_both_files_in_place() {
+        let path = temp_db_path("broken.db");
+        let sidecar = path.with_file_name("broken.db-shm");
+        let broken = b"not a sqlite database file";
+        std::fs::write(&path, broken).unwrap();
+        std::fs::write(&sidecar, b"journal").unwrap();
+        assert!(Database::open_path(&path, Duration::from_millis(25)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), broken);
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"journal");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn inaccessible_database_does_not_start_recovery() {
+        let path = temp_db_path("directory.db");
+        std::fs::create_dir(&path).unwrap();
+        assert!(Database::open_path(&path, Duration::from_millis(25)).is_err());
+        assert!(path.is_dir());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

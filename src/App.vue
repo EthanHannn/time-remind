@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { CreateReminderRequest, Reminder, ReminderRuntime, RuntimeSnapshot, TimerTick } from './types/reminder'
+import type { CreateReminderRequest, Reminder, ReminderRuntime, RuntimeSnapshot } from './types/reminder'
 import type { MascotStyle } from './utils/mascotStyles'
 import type { NotificationPaletteSetting } from './utils/notificationPalette'
 import { invoke } from '@tauri-apps/api/core'
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { createReminder, deleteReminder, getReminderOverview, toggleReminder, updateReminder } from './api/reminder'
+import { createReminder, deleteReminder, toggleReminder, updateReminder } from './api/reminder'
 import AddReminderForm from './components/AddReminderForm.vue'
 import AppIcon from './components/AppIcon.vue'
 import AppResizeHandles from './components/AppResizeHandles.vue'
@@ -14,23 +14,21 @@ import ReminderCard from './components/ReminderCard.vue'
 import SettingsPage from './components/SettingsPage.vue'
 import StatsPage from './components/StatsPage.vue'
 import { useAppEvents } from './composables/useAppEvents'
+import { useReminderOverview } from './composables/useReminderOverview'
 import { useTheme } from './composables/useTheme'
 import { loadLanguage, useI18n } from './i18n'
 import { getMascotAsset, mascotStyleOptions, normalizeMascotStyle } from './utils/mascotStyles'
 import { applyPalette, normalizeNotificationPalette, resolveNotificationPalette } from './utils/notificationPalette'
-import { withTimeout } from './utils/withTimeout'
 
 const { applyTheme, themeRevision } = useTheme()
 
 const mascotStyle = shallowRef<MascotStyle>('classic')
 const notificationPalette = shallowRef<NotificationPaletteSetting>('auto')
-const reminders = ref<Reminder[]>([])
 const countdowns = ref<Record<string, number>>({})
 const globallyPaused = ref(false)
 const runtimeStates = ref<Record<string, ReminderRuntime>>({})
 const suppression = ref<ReminderRuntime | null>(null)
 let runtimeRevision = 0
-let overviewRequest = 0
 const showAddForm = ref(false)
 const editingReminder = ref<Reminder | null>(null)
 const globalTogglePending = ref(false)
@@ -42,14 +40,13 @@ const addLoading = ref(false)
 const addError = ref('')
 const deleteError = ref('')
 const actionError = ref('')
-const loadError = ref('')
-const loaded = ref(false)
 const pendingToggles = ref(new Set<string>())
 const { locale, t, formatError, clock } = useI18n()
 const appEvents = useAppEvents(() => t('feedback.loadTimeout'))
-const requests = new AbortController()
+const { reminders, loaded, loadError, loadReminders, onQueueUpdate, cancelOverview } = useReminderOverview(applyRuntime)
 let eventsReady = false
 let initializing = false
+let disposed = false
 const activeMascotOption = computed(() => mascotStyleOptions.find(option => option.id === mascotStyle.value) ?? mascotStyleOptions[0])
 const companionAvatar = computed(() => getMascotAsset(mascotStyle.value, activeMascotOption.value.previewState))
 const emptyMascotAsset = computed(() => getMascotAsset(mascotStyle.value, 'snooze'))
@@ -112,22 +109,16 @@ async function toggleAll() {
 }
 
 async function initialize() {
-  if (initializing || requests.signal.aborted)
+  if (initializing || disposed)
     return
   initializing = true
   loadError.value = ''
-  overviewRequest++
   try {
     if (!eventsReady) {
       await appEvents.connect(listen => Promise.all([
-        listen<TimerTick>('timer:tick', (event) => {
-          if (globallyPaused.value || runtimeRevision > 0)
-            return
-          countdowns.value[event.payload.reminder_id] = Math.max(0, event.payload.remaining_seconds)
-        }),
         listen('reminders:changed', () => { void loadReminders() }),
         listen<RuntimeSnapshot>('reminders:state', event => applyRuntime(event.payload)),
-        listen('notification:queue-updated', () => { void loadReminders() }),
+        listen<{ queue_revision: number }>('notification:queue-updated', event => onQueueUpdate(event.payload.queue_revision)),
         listen('settings:changed', () => { void Promise.all([loadTheme(), loadLanguage()]) }),
         listen<string>('navigate', (event) => {
           if (event.payload === 'settings')
@@ -136,15 +127,15 @@ async function initialize() {
       ]))
       eventsReady = true
     }
-    if (requests.signal.aborted)
+    if (disposed)
       return
     void loadTheme()
     void loadLanguage()
     await loadReminders()
   }
   catch (error) {
-    if (!requests.signal.aborted) {
-      overviewRequest++
+    if (!disposed) {
+      cancelOverview()
       loadError.value = t('feedback.failed', { error: formatError(error) })
     }
   }
@@ -156,8 +147,7 @@ async function initialize() {
 onMounted(initialize)
 
 onUnmounted(() => {
-  overviewRequest++
-  requests.abort()
+  disposed = true
 })
 
 function applyRuntime(snapshot: RuntimeSnapshot) {
@@ -205,23 +195,6 @@ async function loadTheme() {
   }
   catch {
     // 忽略旧设置解析失败
-  }
-}
-
-async function loadReminders() {
-  const request = ++overviewRequest
-  try {
-    const overview = await withTimeout(getReminderOverview(), t('feedback.loadTimeout'), requests.signal)
-    if (request !== overviewRequest)
-      return
-    reminders.value = overview.reminders
-    applyRuntime(overview)
-    loadError.value = ''
-    loaded.value = true
-  }
-  catch (err) {
-    if (request === overviewRequest)
-      loadError.value = t('feedback.failed', { error: formatError(err) })
   }
 }
 

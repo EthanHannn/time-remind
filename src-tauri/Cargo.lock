@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "time-remind"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -3919,6 +3919,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "uuid",
+ "window-vibrancy 0.6.0",
  "window-vibrancy 0.7.1",
  "windows 0.58.0",
 ]
