@@ -91,9 +91,9 @@ Windows is the current verified release platform. macOS and Linux packages are c
 
 ## Install
 
-Open the [latest GitHub release (`v0.1.15`)](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.15) (or browse [all releases](https://github.com/EthanHannn/time-remind/releases)) and use the **Downloads** table at the top of the release notes to download directly for your OS and architecture:
+Open the [latest GitHub release (`v0.1.16`)](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.16) (or browse [all releases](https://github.com/EthanHannn/time-remind/releases)) and use the **Downloads** table at the top of the release notes to download directly for your OS and architecture:
 
-- **Windows (Verified)**: `Time-Remind_0.1.15_windows_x64_nsis.exe` (or `arm64` preview)
+- **Windows (Verified)**: `Time-Remind_0.1.16_windows_x64_nsis.exe` (or `arm64` preview)
 - **macOS (Community preview)**: `.dmg` or `.app.zip`
 - **Linux (Community preview)**: `.deb` or `.AppImage`
 
@@ -138,8 +138,8 @@ pnpm tauri build --bundles deb,appimage
 
 Expected local bundle outputs:
 
-- Windows: `src-tauri/target/release/bundle/nsis/Time Remind_0.1.15_x64-setup.exe`
-- macOS: `src-tauri/target/release/bundle/macos/Time Remind.app`, `src-tauri/target/release/bundle/dmg/Time Remind_0.1.15_*.dmg`
+- Windows: `src-tauri/target/release/bundle/nsis/Time Remind_0.1.16_x64-setup.exe`
+- macOS: `src-tauri/target/release/bundle/macos/Time Remind.app`, `src-tauri/target/release/bundle/dmg/Time Remind_0.1.16_*.dmg`
 - Linux: `src-tauri/target/release/bundle/deb/*.deb`, `src-tauri/target/release/bundle/appimage/*.AppImage`
 
 Only the Windows NSIS installer is currently part of the verified release flow. macOS and Linux outputs are community preview build targets.
@@ -147,7 +147,7 @@ Only the Windows NSIS installer is currently part of the verified release flow. 
 Release rules:
 
 - Version values in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, release tags, and `CHANGELOG.md` must match.
-- Public tags use `vMAJOR.MINOR.PATCH`, for example `v0.1.15`.
+- Public tags use `vMAJOR.MINOR.PATCH`, for example `v0.1.16`.
 - Pull requests and release builds run [project checks](.github/workflows/checks.yml). A version tag triggers the [release workflow](.github/workflows/manual-release.yml) to build installers, generate checksums and update the download table. After a successful run, Pages rebuilds both download pages from published assets.
 - Public installer names must include product name, version, platform, architecture, and package type.
 - Windows remains the verified stable target; macOS and Linux outputs remain clearly marked as community preview assets until validation is complete.
@@ -164,7 +164,7 @@ Use the export feature in **Settings → System & data** before reinstalling the
 
 ## Known Limitations
 
-- Current version is `0.1.15 Beta`.
+- Current version is `0.1.16 Beta`.
 - Windows installer is not code-signed yet.
 - macOS and Linux packages are community preview assets: macOS signing/notarization is not complete, Linux tray behavior varies by desktop environment, and non-Windows lock detection, fullscreen detection, tray behavior, and autostart still need real-device validation.
 - Local custom audio files and fullscreen overlay mode are not included yet.

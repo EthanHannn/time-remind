@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.15 Beta - 2026-12-26
+## 0.1.16 Beta - 2026-12-26
 
 ### Fixed
 
@@ -15,10 +15,15 @@
 - The main window combines overlapping refresh requests and avoids repeated empty-queue updates. Tray icons refresh only when their state changes.
 - Streak statistics read completed history in one pass. Release checks now run before packaging, and the website refreshes download links from published assets.
 - Updated the macOS ARM64 build environment and removed a duplicate macOS window effect dependency.
+- Release scripts use consistent line endings so their full test suite runs on Windows checkouts.
 
 ### Verification
 
 - 133 frontend and release-script tests and 101 Rust tests passed locally on macOS ARM64.
+
+## 0.1.15 Beta - 2026-12-26 (unreleased)
+
+- Windows validation stopped before packaging. Version 0.1.16 includes these fixes and the Windows checkout correction.
 
 ## 0.1.14 Beta - 2026-11-30
 

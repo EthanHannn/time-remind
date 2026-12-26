@@ -91,9 +91,9 @@ Windows 是当前已验证发布平台。macOS 和 Linux 安装包属于社区�
 
 ## 安装
 
-前往 [最新 GitHub Release（`v0.1.15`）](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.15)（或查看 [全部版本](https://github.com/EthanHannn/time-remind/releases)），直接在发布说明顶部的 **Downloads** 表格中按系统和架构点击下载：
+前往 [最新 GitHub Release（`v0.1.16`）](https://github.com/EthanHannn/time-remind/releases/tag/v0.1.16)（或查看 [全部版本](https://github.com/EthanHannn/time-remind/releases)），直接在发布说明顶部的 **Downloads** 表格中按系统和架构点击下载：
 
-- **Windows（已验证）**：`Time-Remind_0.1.15_windows_x64_nsis.exe`（另提供 `arm64` 预览包）
+- **Windows（已验证）**：`Time-Remind_0.1.16_windows_x64_nsis.exe`（另提供 `arm64` 预览包）
 - **macOS（社区预览）**：`.dmg` 或 `.app.zip`
 - **Linux（社区预览）**：`.deb` 或 `.AppImage`
 
@@ -138,8 +138,8 @@ pnpm tauri build --bundles deb,appimage
 
 本地构建预期产物：
 
-- Windows：`src-tauri/target/release/bundle/nsis/Time Remind_0.1.15_x64-setup.exe`
-- macOS：`src-tauri/target/release/bundle/macos/Time Remind.app`、`src-tauri/target/release/bundle/dmg/Time Remind_0.1.15_*.dmg`
+- Windows：`src-tauri/target/release/bundle/nsis/Time Remind_0.1.16_x64-setup.exe`
+- macOS：`src-tauri/target/release/bundle/macos/Time Remind.app`、`src-tauri/target/release/bundle/dmg/Time Remind_0.1.16_*.dmg`
 - Linux：`src-tauri/target/release/bundle/deb/*.deb`、`src-tauri/target/release/bundle/appimage/*.AppImage`
 
 当前只有 Windows NSIS 安装包属于已验证发布流程，macOS 和 Linux 产物属于社区预览构建目标。
@@ -147,7 +147,7 @@ pnpm tauri build --bundles deb,appimage
 发布规则：
 
 - `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、发布标签和 `CHANGELOG.md` 中的版本号必须一致。
-- 公开发布标签使用 `vMAJOR.MINOR.PATCH`，例如 `v0.1.15`。
+- 公开发布标签使用 `vMAJOR.MINOR.PATCH`，例如 `v0.1.16`。
 - 拉取请求与发布构建先运行 [项目检查](.github/workflows/checks.yml)。推送版本标签后，[发布流程](.github/workflows/manual-release.yml) 构建安装包、生成校验文件并更新下载表。流程成功后，Pages 根据公开附件重建中英文下载页。
 - 对外安装包名称必须包含产品名、版本号、平台、架构和安装包类型。
 - Windows 仍是已验证 stable 目标；macOS 和 Linux 产物在验证完成前保持标注为社区预览资产。
@@ -164,7 +164,7 @@ pnpm tauri build --bundles deb,appimage
 
 ## 已知限制
 
-- 当前版本为 `0.1.15 Beta`。
+- 当前版本为 `0.1.16 Beta`。
 - Windows 安装包暂未进行代码签名。
 - macOS 与 Linux 安装包属于社区预览资产：macOS 签名与公证尚未完成，Linux 托盘行为会受桌面环境影响，非 Windows 平台的锁屏检测、全屏检测、托盘行为和开机自启动仍需实机验证。
 - 本地自定义音频提示音、全屏遮罩模式尚未完成。

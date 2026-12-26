@@ -1,0 +1,2 @@
+# 保持脚本首行使用 LF，避免在 Windows 检出后加载带解释器声明的模块失败。
+scripts/*.mjs text eol=lf
