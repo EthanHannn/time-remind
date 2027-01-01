@@ -47,9 +47,13 @@ pub fn preview_notification(
     let window = app
         .get_webview_window("notification-preview")
         .ok_or("Preview window unavailable")?;
-    *state.0.lock().unwrap() = Some(request.clone());
+    *state.0.lock().unwrap() = Some(request);
     window
-        .emit("notification:preview", request)
+        .emit_to(
+            tauri::EventTarget::webview_window("notification-preview"),
+            "notification:preview",
+            (),
+        )
         .map_err(|e| e.to_string())?;
 
     let monitor = app

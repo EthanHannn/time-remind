@@ -119,3 +119,79 @@ it('distinguishes a load failure from no statistics and supports retry', async (
   expect(wrapper.find('.stat-foot').text()).toContain('1/1')
   wrapper.unmount()
 })
+
+it('offers the longer range even when seven days are empty', async () => {
+  const older = [{ date: '2026-12-21', completed_count: 0, total_count: 1 }]
+  vi.mocked(invoke).mockResolvedValueOnce(snapshot(0)).mockResolvedValueOnce(older)
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.find('.stats-empty').exists()).toBe(true)
+  await wrapper.findAll('.trend-button')[1]!.trigger('click')
+  await flushPromises()
+  expect(wrapper.getComponent({ name: 'TrendChart' }).props('trendStats')).toEqual(older)
+  wrapper.unmount()
+})
+
+it('refreshes at local midnight and on a later day after restore only once', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 59))
+  vi.mocked(invoke).mockResolvedValueOnce(snapshot(1)).mockResolvedValueOnce(snapshot(2)).mockResolvedValueOnce(snapshot(3))
+  const wrapper = render()
+  await flushPromises()
+  const shown = vi.mocked(listen).mock.calls.find(([event]) => event === 'main:shown')![1]
+  const show = () => shown({ event: 'main:shown', id: 3, payload: null })
+  show()
+  expect(invoke).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1000)
+  await flushPromises()
+  expect(wrapper.get('.stat-foot').text()).toContain('2/2')
+  vi.setSystemTime(new Date(2027, 0, 1, 1))
+  show()
+  show()
+  await flushPromises()
+  expect(wrapper.get('.stat-foot').text()).toContain('3/3')
+  wrapper.unmount()
+  show()
+  expect(vi.getTimerCount()).toBe(0)
+  expect(invoke).toHaveBeenCalledTimes(3)
+})
+
+it('recovers after a subscription fails and cleans late listeners on unmount', async () => {
+  const stop = vi.fn()
+  vi.mocked(listen).mockRejectedValueOnce('unavailable').mockResolvedValueOnce(stop)
+  vi.mocked(invoke).mockResolvedValueOnce(snapshot(1))
+  const wrapper = render()
+  await flushPromises()
+  expect(stop).toHaveBeenCalledOnce()
+  await wrapper.get('[role="alert"] button').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.stat-foot').text()).toContain('1/1')
+  wrapper.unmount()
+  let finish!: () => void
+  vi.mocked(listen).mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve(stop)
+  }))
+  const late = render()
+  late.unmount()
+  finish()
+  await flushPromises()
+  expect(stop).toHaveBeenCalledTimes(2)
+  expect(invoke).toHaveBeenCalledOnce()
+})
+
+it('times out a stalled snapshot and ignores its reply after retry', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let finish!: (value: unknown) => void
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((resolve) => {
+    finish = resolve
+  })).mockResolvedValueOnce(snapshot(2))
+  const wrapper = render()
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(15000)
+  await wrapper.get('[role="alert"] button').trigger('click')
+  await flushPromises()
+  finish(snapshot(1))
+  await flushPromises()
+  expect(wrapper.get('.stat-foot').text()).toContain('2/2')
+  wrapper.unmount()
+})

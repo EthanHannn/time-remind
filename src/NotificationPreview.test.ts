@@ -200,6 +200,17 @@ describe('isolated notification preview', () => {
     expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(['get_notification_preview', 'resize_notification_window'])
   })
 
+  it('hides a failed native preview and can open the next request', async () => {
+    mocks.invoke.mockRejectedValueOnce(new Error('unavailable'))
+    wrapper = mount(NotificationApp, { props: { preview: true } })
+    await flushPromises()
+    expect(mocks.hide).toHaveBeenCalledOnce()
+    mocks.invoke.mockResolvedValueOnce(request())
+    mocks.listeners.get('notification:preview')!({ payload: null })
+    await flushPromises()
+    expect(wrapper.get('.notification-title').text()).toBe('喝水提醒')
+  })
+
   it('does not replay stale startup data over a more recent native preview', async () => {
     let finish!: (value: NotificationPreviewRequest) => void
     mocks.invoke.mockImplementation(command => command === 'get_notification_preview'
@@ -209,7 +220,8 @@ describe('isolated notification preview', () => {
       : Promise.resolve())
     wrapper = mount(NotificationApp, { props: { preview: true } })
     await flushPromises()
-    mocks.listeners.get('notification:preview')!({ payload: { ...request('eye_care'), mascotStyle: 'watercolor' } })
+    mocks.invoke.mockResolvedValueOnce({ ...request('eye_care'), mascotStyle: 'watercolor' })
+    mocks.listeners.get('notification:preview')!({ payload: null })
     await flushPromises()
     finish(request())
     await flushPromises()

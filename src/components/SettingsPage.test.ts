@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { invoke } from '@tauri-apps/api/core'
-import { confirm, open, save } from '@tauri-apps/plugin-dialog'
+import { confirm } from '@tauri-apps/plugin-dialog'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useI18n } from '../i18n'
@@ -8,14 +8,12 @@ import SettingsPage from './SettingsPage.vue'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/plugin-autostart', () => ({ isEnabled: vi.fn().mockResolvedValue(false), enable: vi.fn(), disable: vi.fn() }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn(), open: vi.fn(), save: vi.fn() }))
+vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn() }))
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   localStorage.clear()
   vi.mocked(confirm).mockReset()
-  vi.mocked(open).mockReset()
-  vi.mocked(save).mockReset()
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
   vi.mocked(invoke).mockReset().mockImplementation(async (command) => {
     if (command === 'get_all_settings')
@@ -133,8 +131,6 @@ it('does not save while loading and reports a failed batch with a working retry'
 })
 
 it('flushes pending settings before export and prevents concurrent import or close', async () => {
-  const backup = { version: '1.2', reminders: [] }
-  vi.mocked(save).mockResolvedValue('backup.json')
   let finish!: () => void
   const original = vi.mocked(invoke).getMockImplementation()!
   vi.mocked(invoke).mockImplementation((command, args, options) => {
@@ -144,7 +140,7 @@ it('flushes pending settings before export and prevents concurrent import or clo
       })
     }
     if (command === 'export_data')
-      return Promise.resolve(backup)
+      return Promise.resolve(true)
     return original(command, args, options)
   })
   const wrapper = renderSettings()
@@ -157,37 +153,46 @@ it('flushes pending settings before export and prevents concurrent import or clo
   await wrapper.get('.close-button').trigger('click')
   expect(wrapper.emitted('close')).toBeUndefined()
   expect(confirm).not.toHaveBeenCalled()
-  expect(save).not.toHaveBeenCalled()
   expect(vi.mocked(invoke).mock.calls.some(([name]) => name === 'export_data')).toBe(false)
   finish()
   await flushPromises()
-  expect(invoke).toHaveBeenCalledWith('write_file', { path: 'backup.json', content: JSON.stringify(backup) })
+  expect(invoke).toHaveBeenCalledWith('export_data')
   expect(wrapper.get('[role="status"]').text()).toContain(useI18n().t('settings.exportSuccess'))
   wrapper.unmount()
 })
 
-it('does not read the full history or write a file when export is cancelled', async () => {
-  vi.mocked(save).mockResolvedValue(null)
+it.each(['export_data', 'import_data'])('cancels %s without changing cached data or reporting success', async (command) => {
+  vi.mocked(confirm).mockResolvedValue(true)
   const wrapper = renderSettings()
   await flushPromises()
+  localStorage.setItem('app-settings', '{}')
   await wrapper.findAll('.settings-tab')[2]!.trigger('click')
-  const button = wrapper.get('.data-actions .data-button')
+  const button = wrapper.findAll('.data-actions .data-button')[command === 'export_data' ? 0 : 1]!
+  vi.mocked(invoke).mockResolvedValueOnce(command === 'export_data' ? false : null)
   await button.trigger('click')
   await flushPromises()
-  expect(save).toHaveBeenCalledOnce()
-  expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain('export_data')
-  expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain('write_file')
+  expect(vi.mocked(invoke).mock.lastCall?.[0]).toBe(command)
+  expect(localStorage.getItem('app-settings')).toBe('{}')
+  expect(wrapper.find('.message').exists()).toBe(false)
   expect(button.attributes('disabled')).toBeUndefined()
+  wrapper.unmount()
+})
+
+it('explains startup changes and stops before file selection when confirmation is declined', async () => {
+  vi.mocked(confirm).mockResolvedValue(false)
+  const wrapper = renderSettings()
+  await flushPromises()
+  await wrapper.findAll('.data-actions .data-button')[1]!.trigger('click')
+  await flushPromises()
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(useI18n().t('operations.importStartup')), expect.anything())
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => name === 'import_data')).toBe(false)
   wrapper.unmount()
 })
 
 it('keeps cached settings on failed merge and allows another change afterwards', async () => {
   vi.mocked(confirm).mockResolvedValue(true)
-  vi.mocked(open).mockResolvedValue('backup.json')
   const original = vi.mocked(invoke).getMockImplementation()!
   vi.mocked(invoke).mockImplementation((command, args, options) => {
-    if (command === 'read_file')
-      return Promise.resolve('{}')
     if (command === 'import_data')
       return Promise.reject(new Error('disk full'))
     return original(command, args, options)
@@ -199,7 +204,7 @@ it('keeps cached settings on failed merge and allows another change afterwards',
   await wrapper.findAll('.mode-button')[1]!.trigger('click')
   await wrapper.findAll('.data-actions .data-button')[1]!.trigger('click')
   await flushPromises()
-  expect(invoke).toHaveBeenCalledWith('import_data', { data: {}, mode: 'merge' })
+  expect(invoke).toHaveBeenCalledWith('import_data', { mode: 'merge' })
   expect(localStorage.getItem('app-settings')).toBe('{"theme":"light"}')
   expect(wrapper.get('[role="alert"]').text()).toContain(useI18n().t('operations.unexpected'))
   await wrapper.findAll('.settings-tab')[0]!.trigger('click')
@@ -211,14 +216,11 @@ it('keeps cached settings on failed merge and allows another change afterwards',
 
 it.each([false, true])('renders structured import feedback with an explicit warning state (%s)', async (warning) => {
   vi.mocked(confirm).mockResolvedValue(true)
-  vi.mocked(open).mockResolvedValue('backup.json')
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === 'get_all_settings')
       return { language: 'en-US' }
     if (command === 'get_platform_capabilities')
       return { supportsAutostart: true, supportsSilentStart: true, supportsFullscreenDetection: true }
-    if (command === 'read_file')
-      return '{}'
     if (command === 'import_data')
       return { mode: 'replace', reminders_imported: 1, logs_imported: 2, settings_imported: 3, skipped_logs: 4, backup_path: 'before-import.json', autostart_sync_failed: warning }
   })
@@ -227,7 +229,7 @@ it.each([false, true])('renders structured import feedback with an explicit warn
   await wrapper.findAll('.data-actions .data-button')[1]!.trigger('click')
   await flushPromises()
   expect(confirm).toHaveBeenCalled()
-  expect(invoke).toHaveBeenCalledWith('import_data', { data: {}, mode: 'replace' })
+  expect(invoke).toHaveBeenCalledWith('import_data', { mode: 'replace' })
   const message = wrapper.find('.message')
   expect(message.text()).toContain('Reminders: 1; logs: 2; settings: 3; skipped logs: 4')
   expect(message.text()).toContain('before-import.json')
@@ -238,16 +240,46 @@ it.each([false, true])('renders structured import feedback with an explicit warn
 
 it('rejects malformed backup JSON with a localized message before importing', async () => {
   vi.mocked(confirm).mockResolvedValue(true)
-  vi.mocked(open).mockResolvedValue('backup.json')
-  const original = vi.mocked(invoke).getMockImplementation()!
-  vi.mocked(invoke).mockImplementation((command, args, options) => command === 'read_file' ? Promise.resolve('broken JSON') : original(command, args, options))
-  const wrapper = mount(SettingsPage, { global: { stubs: { LanguageSelect: true, MascotStyleSettings: true, NotificationAppearanceSettings: true } } })
+  const wrapper = renderSettings()
   await flushPromises()
+  vi.mocked(invoke).mockRejectedValueOnce('time-remind:{"code":"invalidBackup","params":{}}')
   await wrapper.findAll('.data-actions .data-button')[1]!.trigger('click')
   await flushPromises()
   expect(wrapper.find('[role="alert"]').text()).toContain(useI18n().t('operations.invalidBackup'))
-  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'import_data')).toBe(false)
+  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'read_file')).toBe(false)
   wrapper.unmount()
+})
+
+it.each(['cache', 'event', 'reload', 'reminders'])('preserves the import receipt if %s fails after commit', async (source) => {
+  vi.mocked(confirm).mockResolvedValue(true)
+  const wrapper = renderSettings()
+  await flushPromises()
+  const cache = vi.spyOn(Storage.prototype, 'removeItem')
+  if (source === 'cache')
+    cache.mockImplementationOnce(() => { throw new Error('disabled') })
+  try {
+    vi.mocked(invoke).mockResolvedValueOnce({ mode: 'replace', reminders_imported: 1, logs_imported: 2, settings_imported: 3, skipped_logs: 4, backup_path: 'before.json', refresh_failed: source === 'event' })
+    if (source === 'reload')
+      vi.mocked(invoke).mockRejectedValueOnce('unavailable')
+    if (source === 'reminders')
+      vi.mocked(invoke).mockResolvedValueOnce({ language: 'zh-CN' }).mockRejectedValueOnce('unavailable')
+    await wrapper.findAll('.data-actions .data-button')[1]!.trigger('click')
+    await flushPromises()
+    const receipt = wrapper.get('.transfer-feedback')
+    expect(receipt.text()).toContain('before.json')
+    expect(receipt.element.closest('[inert], [role="tabpanel"]')).toBeNull()
+    if (source === 'reload' || source === 'reminders') {
+      await wrapper.get('.save-error-banner button').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.save-error-banner').exists()).toBe(false)
+    }
+    expect(wrapper.text()).toContain(useI18n().t('operations.importRefresh'))
+    expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === 'import_data')).toHaveLength(1)
+  }
+  finally {
+    cache.mockRestore()
+    wrapper.unmount()
+  }
 })
 
 it('switches between the three settings tabs cleanly', async () => {

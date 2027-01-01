@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { MascotStyle } from '../utils/mascotStyles'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
 import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef } from 'vue'
+import { useAppEvents } from '../composables/useAppEvents'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useI18n } from '../i18n'
 import { getMascotAsset } from '../utils/mascotStyles'
 import { getLocalizedReminderVisual } from '../utils/reminderVisuals'
+import { withTimeout } from '../utils/withTimeout'
 import AppIcon from './AppIcon.vue'
 import CompletionDoughnut from './charts/CompletionDoughnut.vue'
 import TrendChart from './charts/TrendChart.vue'
@@ -57,7 +58,9 @@ const error = shallowRef('')
 let snapshotDay: string | undefined
 let requestId = 0
 let disposed = false
-let unlisten: (() => void) | undefined
+let connected = false
+let midnight: ReturnType<typeof setTimeout> | undefined
+let currentRequest: AbortController | undefined
 const { locale, t, formatError, number } = useI18n()
 
 const hasOverviewData = computed(() => {
@@ -66,38 +69,74 @@ const hasOverviewData = computed(() => {
     || trendStats.value.some(stat => stat.total_count > 0)
 })
 
-onMounted(async () => {
-  const stop = await listen('reminders:changed', () => {
-    void loadStats()
-  })
-  if (disposed) {
-    stop()
-    return
-  }
-  unlisten = stop
-  await loadStats()
-})
+const events = useAppEvents(() => t('feedback.loadTimeout'))
 
+function refreshDay() {
+  if (disposed)
+    return
+  clearTimeout(midnight)
+  const now = new Date()
+  const nextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+  midnight = setTimeout(refreshDay, nextDay.getTime() - now.getTime())
+  if (snapshotDay && snapshotDay !== now.toDateString())
+    void loadStats()
+}
+
+async function connectAndLoad() {
+  loading.value = true
+  error.value = ''
+  try {
+    if (!connected) {
+      await events.connect(listen => Promise.all([
+        listen('reminders:changed', () => {
+          if (connected)
+            void loadStats()
+        }),
+        listen('main:shown', refreshDay),
+      ]))
+      if (disposed)
+        return
+      connected = true
+      refreshDay()
+    }
+    await loadStats()
+  }
+  catch (err) {
+    if (!disposed) {
+      error.value = t('feedback.failed', { error: formatError(err) })
+      loading.value = false
+    }
+  }
+}
+
+onMounted(connectAndLoad)
 onUnmounted(() => {
   disposed = true
   requestId++
-  unlisten?.()
+  clearTimeout(midnight)
+  currentRequest?.abort()
 })
 
 async function loadStats(scope: 'all' | 'trend' = 'all'): Promise<void> {
   if (disposed)
     return
   const request = ++requestId
+  currentRequest?.abort()
+  currentRequest = new AbortController()
+  const { signal } = currentRequest
   const days = selectedDays.value
+  function query<T>(command: string) {
+    return withTimeout(invoke<T>(command, { days }), t('feedback.loadTimeout'), signal)
+  }
   const today = new Date().toDateString()
   if (scope === 'all')
     snapshotDay = undefined
   loading.value = true
   try {
     const snapshot = scope === 'all'
-      ? await invoke<{ daily: ReminderStat[], trend: TrendStat[], streaks: StreakInfo[] }>('get_statistics', { days })
+      ? await query<{ daily: ReminderStat[], trend: TrendStat[], streaks: StreakInfo[] }>('get_statistics')
       : undefined
-    const trend = snapshot ? snapshot.trend : await invoke<TrendStat[]>('get_trend_stats', { days })
+    const trend = snapshot ? snapshot.trend : await query<TrendStat[]>('get_trend_stats')
     if (request !== requestId)
       return
     // 本地日界可能落在请求期间，今日统计和趋势必须属于同一天。
@@ -175,7 +214,7 @@ function getTypeCssVars(type: string) {
       <div class="stats-content">
         <p v-if="error" class="stats-feedback stats-feedback-error" role="alert">
           <span>{{ error }}</span>
-          <button class="stats-retry-button" type="button" @click="loadStats()">
+          <button class="stats-retry-button" type="button" @click="connectAndLoad">
             {{ t('feedback.retry') }}
           </button>
         </p>
@@ -284,41 +323,40 @@ function getTypeCssVars(type: string) {
               </article>
             </div>
           </section>
-
-          <section class="stats-section">
-            <div class="section-heading section-heading-split">
-              <h3 class="section-title">
-                {{ t('stats.trend') }}
-              </h3>
-
-              <div class="trend-selector">
-                <button
-                  class="trend-button"
-                  :class="{ 'trend-button-active': selectedDays === 7 }"
-                  type="button"
-                  @click="changeDays(7)"
-                >
-                  {{ t('stats.sevenDays') }}
-                </button>
-                <button
-                  class="trend-button"
-                  :class="{ 'trend-button-active': selectedDays === 30 }"
-                  type="button"
-                  @click="changeDays(30)"
-                >
-                  {{ t('stats.thirtyDays') }}
-                </button>
-              </div>
-            </div>
-
-            <div class="trend-panel">
-              <TrendChart v-if="trendStats.length > 0" :trend-stats="trendStats" />
-              <div v-else class="empty-inline">
-                {{ t('stats.emptyTrend') }}
-              </div>
-            </div>
-          </section>
         </template>
+        <section v-if="hasOverviewData || (!loading && !error)" class="stats-section">
+          <div class="section-heading section-heading-split">
+            <h3 class="section-title">
+              {{ t('stats.trend') }}
+            </h3>
+
+            <div class="trend-selector">
+              <button
+                class="trend-button"
+                :class="{ 'trend-button-active': selectedDays === 7 }"
+                type="button"
+                @click="changeDays(7)"
+              >
+                {{ t('stats.sevenDays') }}
+              </button>
+              <button
+                class="trend-button"
+                :class="{ 'trend-button-active': selectedDays === 30 }"
+                type="button"
+                @click="changeDays(30)"
+              >
+                {{ t('stats.thirtyDays') }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="hasOverviewData" class="trend-panel">
+            <TrendChart v-if="trendStats.length > 0" :trend-stats="trendStats" />
+            <div v-else class="empty-inline">
+              {{ t('stats.emptyTrend') }}
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   </div>

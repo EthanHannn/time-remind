@@ -6,6 +6,21 @@ use tauri::AppHandle;
 use tauri::Manager;
 use uuid::Uuid;
 
+// 只跳过单行类型转换失败，保留原始记录。数据库读写错误仍由调用方回滚。
+pub(crate) fn readable_row<T>(row: Result<T>) -> Option<Result<T>> {
+    match row {
+        Err(
+            rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..),
+        ) => {
+            crate::app_log::warn("跳过字段类型异常的提醒，保留原始记录");
+            None
+        }
+        other => Some(other),
+    }
+}
+
 /// 数据库包装器
 pub struct Database {
     pub conn: Mutex<Connection>,
@@ -162,6 +177,9 @@ impl Database {
                 responded_at TEXT,
                 FOREIGN KEY (reminder_id) REFERENCES reminders(id)
             );
+
+            CREATE INDEX IF NOT EXISTS idx_reminders_due
+                ON reminders(next_trigger) WHERE enabled = 1;
 
             CREATE INDEX IF NOT EXISTS idx_reminder_logs_reminder_id
                 ON reminder_logs(reminder_id);

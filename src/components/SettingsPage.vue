@@ -112,11 +112,16 @@ const settingsWriter = createSettingsWriter(
   },
 )
 
+// 完成导入后，失败重试也只能回读当前数据库，不能回填导入前的缓存。
+let allowLegacy = true
 const { exporting, importing, importMode, importModeDescription, importRiskLabel, handleExport, handleImport } = useBackupTransfer({
   settingsLoaded,
   loadFailed,
   flush: settingsWriter.flush,
-  reload: loadSettings,
+  reload: () => {
+    allowLegacy = false
+    return loadSettings()
+  },
   notify: (text, error = false) => {
     message.value = text
     messageIsError.value = error
@@ -232,8 +237,9 @@ async function loadSettings() {
         standingEnabled.value = Boolean(stand?.enabled)
       }
     }
-    catch {
-      // Non-fatal if reminder list could not be read during settings init.
+    catch (error) {
+      if (!allowLegacy)
+        throw error
     }
   }
   catch (error) {
@@ -242,8 +248,8 @@ async function loadSettings() {
     return false
   }
 
-  const saved = localStorage.getItem('app-settings')
-  if (saved && !hasFrontendSettingsInDb) {
+  const saved = allowLegacy && !hasFrontendSettingsInDb ? localStorage.getItem('app-settings') : null
+  if (saved) {
     try {
       const settings = JSON.parse(saved) as FrontendSettings
       theme.value = settings.theme || 'system'
@@ -555,6 +561,10 @@ async function handleResetDefaultReminders() {
         {{ saveError }} <button type="button" @click="retrySave">
           {{ t('feedback.retry') }}
         </button>
+      </p>
+
+      <p v-if="message" class="message transfer-feedback" :class="{ 'message-error': messageIsError }" :role="messageIsError ? 'alert' : 'status'">
+        {{ message }}
       </p>
 
       <div class="settings-content" :inert="importing || exporting || !settingsLoaded">
@@ -914,9 +924,6 @@ async function handleResetDefaultReminders() {
             <p class="hint">
               {{ t('settings.exportHint') }}
             </p>
-            <p v-if="message" class="message" :class="{ 'message-error': messageIsError }" :role="messageIsError ? 'alert' : 'status'">
-              {{ message }}
-            </p>
           </section>
         </div>
       </div>
@@ -1093,6 +1100,15 @@ input:checked + .slider::before { transform: translateX(14px); }
 .hint { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: var(--text-secondary); }
 .message { margin: 10px 0 0; padding: 10px; border-radius: 10px; background: var(--color-primary-light); color: var(--text-primary); font-size: 12px; }
 .preset-feedback { margin: 8px 0 0; padding: 9px 10px; border-radius: 10px; background: var(--color-primary-light); color: var(--text-primary); font-size: 12px; }
+.message.transfer-feedback {
+  margin: 10px 18px 0;
+  max-height: 25dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  flex-shrink: 0;
+}
+
 .message-error { color: var(--color-danger); }
 
 .rhythm-mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }

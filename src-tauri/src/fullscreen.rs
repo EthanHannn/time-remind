@@ -48,8 +48,10 @@ pub fn is_foreground_window_fullscreen() -> bool {
             return false;
         }
 
-        let mut monitor_info = MONITORINFO::default();
-        monitor_info.cbSize = size_of::<MONITORINFO>() as u32;
+        let mut monitor_info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         if !GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
             return false;
         }

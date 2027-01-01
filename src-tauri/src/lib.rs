@@ -959,62 +959,60 @@ pub(crate) fn refresh_tray_menu_text<R: Runtime>(app: &AppHandle<R>, language: &
     let _ = items.quit.set_text(text.quit);
 }
 
-/// 插入默认提醒数据
-fn insert_default_reminders(app: &AppHandle, db: &Database) {
-    let language = default_template_language(app);
-    let mut conn = db.conn.lock().unwrap();
-    if let Err(error) = initialize_default_reminders(&mut conn, language) {
-        app_log::error(format!("初始化默认提醒失败：{error}"));
-    }
-}
+// 只统计启用项，同一间隔出现多次时排除自身后仍参与错峰。
+pub(crate) struct EnabledIntervals(std::collections::HashMap<i64, usize>);
 
-pub(crate) fn initial_delay_minutes(
-    id: &str,
-    reminder_type: &str,
-    interval_minutes: i64,
-    all_enabled: &[(&str, &str, i64)],
-) -> i64 {
-    let others: Vec<i64> = all_enabled
-        .iter()
-        .filter(|(other_id, _, other_interval)| *other_id != id && *other_interval > 0)
-        .map(|(_, _, other_interval)| *other_interval)
-        .collect();
-    if others.is_empty() {
-        return interval_minutes;
-    }
-    let aligns_with_other = others
-        .iter()
-        .any(|other| interval_minutes % other == 0 || other % interval_minutes == 0);
-    if !aligns_with_other {
-        return interval_minutes;
-    }
-
-    match reminder_type {
-        "drink" if interval_minutes >= 20 => {
-            let half = interval_minutes / 2;
-            if !others.iter().any(|other| half % other == 0) {
-                return half;
-            }
-            let quarter = (interval_minutes / 4).max(1);
-            if !others.iter().any(|other| quarter % other == 0) {
-                return quarter;
-            }
-            half
+impl EnabledIntervals {
+    pub(crate) fn new(intervals: impl Iterator<Item = i64>) -> Self {
+        let mut counts = std::collections::HashMap::new();
+        for interval in intervals.filter(|n| *n > 0) {
+            *counts.entry(interval).or_default() += 1;
         }
-        "stand" if interval_minutes >= 30 => {
-            for delta in [10, 5, 15] {
-                let candidate = interval_minutes - delta;
-                if candidate > 0 && !others.iter().any(|other| candidate % other == 0) {
-                    return candidate;
+        Self(counts)
+    }
+
+    pub(crate) fn delay(&self, reminder_type: &str, interval_minutes: i64) -> i64 {
+        if !matches!(
+            (reminder_type, interval_minutes),
+            ("drink", 20..) | ("stand", 30..)
+        ) {
+            return interval_minutes;
+        }
+        let others = || {
+            self.0
+                .iter()
+                .filter_map(|(&n, &count)| (n != interval_minutes || count > 1).then_some(n))
+        };
+        if !others().any(|n| interval_minutes % n == 0 || n % interval_minutes == 0) {
+            return interval_minutes;
+        }
+        match reminder_type {
+            "drink" if interval_minutes >= 20 => {
+                let half = interval_minutes / 2;
+                if !others().any(|other| half % other == 0) {
+                    return half;
                 }
+                let quarter = (interval_minutes / 4).max(1);
+                if !others().any(|other| quarter % other == 0) {
+                    return quarter;
+                }
+                half
             }
-            let half = interval_minutes / 2;
-            if !others.iter().any(|other| half % other == 0) {
-                return half;
+            "stand" if interval_minutes >= 30 => {
+                for delta in [10, 5, 15] {
+                    let candidate = interval_minutes - delta;
+                    if candidate > 0 && !others().any(|other| candidate % other == 0) {
+                        return candidate;
+                    }
+                }
+                let half = interval_minutes / 2;
+                if !others().any(|other| half % other == 0) {
+                    return half;
+                }
+                interval_minutes
             }
-            interval_minutes
+            _ => interval_minutes,
         }
-        _ => interval_minutes,
     }
 }
 
@@ -1040,21 +1038,17 @@ fn initialize_default_reminders(
         [mode],
     )?;
     let specs = default_reminder_specs(mode, &language);
-    let enabled_entries: Vec<(&str, &str, i64)> = specs
-        .iter()
-        .filter(|spec| spec.default_enabled)
-        .map(|spec| (spec.id, spec.reminder_type, spec.interval_minutes))
-        .collect();
+    let intervals = EnabledIntervals::new(
+        specs
+            .iter()
+            .filter(|s| s.default_enabled)
+            .map(|s| s.interval_minutes),
+    );
     let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
 
     for spec in specs {
         let next_trigger = if spec.default_enabled {
-            let initial_delay = initial_delay_minutes(
-                spec.id,
-                spec.reminder_type,
-                spec.interval_minutes,
-                &enabled_entries,
-            );
+            let initial_delay = intervals.delay(spec.reminder_type, spec.interval_minutes);
             Some(
                 (now + chrono::Duration::minutes(initial_delay))
                     .format("%Y-%m-%dT%H:%M:%S")
@@ -1096,86 +1090,49 @@ fn initialize_default_reminders(
     tx.commit()
 }
 
-/// 修复已过期或缺失的下次提醒时间，避免应用启动时连续触发旧提醒
-fn repair_reminder_schedule(db: &Database) {
-    let conn = db.conn.lock().unwrap();
+// 系统重启时统一错峰，同次开机只修复缺失或已过期的到期时间。
+fn repair_reminder_schedule(conn: &rusqlite::Connection, rebooted: bool) -> rusqlite::Result<()> {
     let now = Utc::now();
     let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
-
-    let mut stmt = match conn.prepare(
-        "SELECT id, interval_minutes, next_trigger
-         FROM reminders
-         WHERE enabled = 1",
-    ) {
-        Ok(stmt) => stmt,
-        Err(_) => return,
-    };
-
-    let reminders: Vec<(String, i64, Option<String>)> =
-        match stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))) {
-            Ok(rows) => rows.filter_map(Result::ok).collect(),
-            Err(_) => return,
-        };
-
-    for (id, interval_minutes, next_trigger) in reminders {
-        let should_reset = match next_trigger {
-            Some(value) => NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S")
-                .map(|timestamp| timestamp.and_utc() <= now)
-                .unwrap_or(true),
-            None => true,
-        };
-
-        if !should_reset {
+    let mut stmt = conn.prepare(
+        "SELECT id, reminder_type, interval_minutes, next_trigger FROM reminders WHERE enabled = 1",
+    )?;
+    let reminders = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .filter_map(db::readable_row)
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let intervals = rebooted.then(|| EnabledIntervals::new(reminders.iter().map(|r| r.2)));
+    let mut update =
+        conn.prepare("UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3")?;
+    for (id, kind, interval, next) in reminders {
+        let delay = if let Some(intervals) = &intervals {
+            intervals.delay(&kind, interval)
+        } else if next
+            .as_deref()
+            .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok())
+            .is_some_and(|t| t.and_utc() > now)
+        {
             continue;
-        }
-
-        let new_next = (now + chrono::Duration::minutes(interval_minutes))
-            .format("%Y-%m-%dT%H:%M:%S")
-            .to_string();
-
-        let _ = conn.execute(
-            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
-            (&new_next, &now_str, &id),
-        );
-    }
-}
-
-fn reset_enabled_reminder_schedule(db: &Database) {
-    let conn = db.conn.lock().unwrap();
-    let now = Utc::now();
-    let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
-
-    let mut stmt = match conn.prepare(
-        "SELECT id, reminder_type, interval_minutes
-         FROM reminders
-         WHERE enabled = 1",
-    ) {
-        Ok(stmt) => stmt,
-        Err(_) => return,
-    };
-
-    let reminders: Vec<(String, String, i64)> =
-        match stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))) {
-            Ok(rows) => rows.filter_map(Result::ok).collect(),
-            Err(_) => return,
+        } else {
+            interval
         };
-    let schedule_entries: Vec<(&str, &str, i64)> = reminders
-        .iter()
-        .map(|(id, rtype, interval)| (id.as_str(), rtype.as_str(), *interval))
-        .collect();
-
-    for (id, reminder_type, interval_minutes) in &reminders {
-        let initial_delay =
-            initial_delay_minutes(id, reminder_type, *interval_minutes, &schedule_entries);
-        let new_next = (now + chrono::Duration::minutes(initial_delay))
-            .format("%Y-%m-%dT%H:%M:%S")
-            .to_string();
-
-        let _ = conn.execute(
-            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
-            (&new_next, &now_str, id),
-        );
+        let Some(due) = chrono::Duration::try_minutes(delay)
+            .filter(|delta| *delta > chrono::Duration::zero())
+            .and_then(|delta| now.checked_add_signed(delta))
+        else {
+            app_log::warn("跳过间隔异常的提醒，保留原始排程");
+            continue;
+        };
+        update.execute((due.format("%Y-%m-%dT%H:%M:%S").to_string(), &now_str, id))?;
     }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -1193,53 +1150,43 @@ fn current_boot_marker() -> Option<String> {
     None
 }
 
-fn reconcile_schedule_on_startup(db: &Database) {
-    reconcile_schedule_for_boot(db, current_boot_marker());
-}
-
-fn reconcile_schedule_for_boot(db: &Database, current_marker: Option<String>) {
-    {
-        let conn = db.conn.lock().unwrap();
-        // System lock state is observed afresh by this process. A previous
-        // process's marker must not truncate a later manual resume.
-        let _ = conn.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [commands::SYSTEM_PAUSED_AT_KEY],
-        );
-        let previous_marker = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = ?1",
-                [LAST_BOOT_MARKER_KEY],
-                |row| row.get::<_, String>(0),
-            )
-            .ok();
-
-        let system_rebooted = match (&previous_marker, &current_marker) {
-            (Some(previous), Some(current)) => previous != current,
-            _ => false,
-        };
-
-        let all_paused = commands::all_reminders_paused(&conn);
-        drop(conn);
-
-        // A paused timestamp belongs to the original pause baseline. Replacing
-        // it here would make resume add the same elapsed time a second time.
-        if !all_paused {
-            if system_rebooted {
-                reset_enabled_reminder_schedule(db);
-            } else {
-                repair_reminder_schedule(db);
-            }
-        }
+fn reconcile_schedule_for_boot(
+    db: &Database,
+    current_marker: Option<String>,
+) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let mut conn = db.connection()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    // 本进程重新探测系统锁定状态。失败时整组回滚，不能提前记为已完成重排。
+    tx.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [commands::SYSTEM_PAUSED_AT_KEY],
+    )
+    .map_err(|e| e.to_string())?;
+    let read = |key: &str| {
+        tx.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())
+    };
+    let previous = read(LAST_BOOT_MARKER_KEY)?;
+    let rebooted = previous
+        .as_ref()
+        .zip(current_marker.as_ref())
+        .is_some_and(|(a, b)| a != b);
+    // 暂停期间保持原来的冻结基准，恢复时只补偿一次。
+    if read(commands::ALL_REMINDERS_PAUSED_KEY)?.as_deref() != Some("true") {
+        repair_reminder_schedule(&tx, rebooted).map_err(|e| e.to_string())?;
     }
-
-    if let Some(marker) = current_marker {
-        let conn = db.conn.lock().unwrap();
-        let _ = conn.execute(
+    if let Some(marker) = current_marker.filter(|s| Some(s) != previous.as_ref()) {
+        tx.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-            (LAST_BOOT_MARKER_KEY, &marker),
-        );
+            (LAST_BOOT_MARKER_KEY, marker),
+        )
+        .map_err(|e| e.to_string())?;
     }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -1330,7 +1277,6 @@ pub fn run() {
                 show_main_window(app);
             }
         }))
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -1350,9 +1296,11 @@ pub fn run() {
 
             // 初始化数据库
             let db = match Database::init(app.handle()).and_then(|db| {
-                let conn = db.connection()?;
+                let mut conn = db.connection()?;
                 lifecycle::interrupt(&conn, None, Utc::now())?;
+                initialize_default_reminders(&mut conn, default_template_language(app.handle()))?;
                 drop(conn);
+                reconcile_schedule_for_boot(&db, current_boot_marker())?;
                 Ok(db)
             }) {
                 Ok(db) => db,
@@ -1369,10 +1317,8 @@ pub fn run() {
                     return Ok(());
                 }
             };
-            insert_default_reminders(app.handle(), &db);
             #[cfg(target_os = "windows")]
             installer::apply_startup_options(app.handle(), &db);
-            reconcile_schedule_on_startup(&db);
             restore_autostart_preference(app.handle(), &db);
             let tray_language = current_ui_language(&db);
             app.manage(db);
@@ -1566,7 +1512,6 @@ pub fn run() {
             statistics::get_statistics,
             statistics::get_trend_stats,
             statistics::get_streak_stats,
-            commands::cleanup_old_logs,
             commands::save_setting,
             commands::save_settings,
             commands::get_setting,
@@ -1574,8 +1519,6 @@ pub fn run() {
             commands::get_platform_capabilities,
             commands::export_data,
             commands::import_data,
-            commands::write_file,
-            commands::read_file,
             commands::toggle_all_reminders,
             commands::set_temp_dnd,
             commands::get_last_triggered,
@@ -1668,79 +1611,92 @@ mod tests {
 
     #[test]
     fn initial_delay_staggers_drink_only_when_aligned_with_other_reminders() {
+        for (kind, interval, enabled, expected) in [
+            ("drink", 60, vec![60, 50, 20], 30),
+            ("drink", 60, vec![60], 60),
+            ("drink", 60, vec![60, 60], 30),
+            ("drink", 60, vec![60, 30], 15),
+            ("drink", 45, vec![45, 20], 45),
+            ("stand", 60, vec![60, 50, 20, 60], 55),
+            ("stand", 90, vec![75, 60, 30, 90], 80),
+            ("custom", 60, vec![60, 60], 60),
+        ] {
+            assert_eq!(
+                super::EnabledIntervals::new(enabled.into_iter()).delay(kind, interval),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_legacy_and_current_rows_do_not_block_startup() {
+        for marker in ["old", "new"] {
+            let db = Database::in_memory();
+            {
+                let mut conn = db.connection().unwrap();
+                conn.execute_batch("
+                    INSERT INTO settings VALUES ('last_boot_marker','old');
+                    UPDATE app_metadata SET value='true' WHERE key='defaults_initialized';
+                    INSERT INTO reminders (id,name,interval_minutes,created_at,updated_at,template_fields) VALUES
+                        ('bad-old','old','broken','','',NULL),
+                        ('bad-new','new','broken','','','[]'),
+                        ('good','good',20,'','',NULL);
+                ").unwrap();
+                super::initialize_default_reminders(&mut conn, "en-US").unwrap();
+            }
+            reconcile_schedule_for_boot(&db, Some(marker.into())).unwrap();
+            let conn = db.connection().unwrap();
+            let updated: String = conn
+                .query_row(
+                    "SELECT id FROM reminders WHERE next_trigger IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(updated, "good");
+            let untouched:i64=conn.query_row("SELECT COUNT(*) FROM reminders WHERE interval_minutes='broken' AND next_trigger IS NULL",[],|r|r.get(0)).unwrap();
+            assert_eq!(untouched, 2);
+        }
+    }
+
+    #[test]
+    fn failed_boot_marker_rolls_back_schedule_before_retry() {
+        let db = Database::in_memory();
+        db.connection().unwrap().execute_batch("
+            INSERT INTO reminders (id,name,created_at,updated_at) VALUES ('a','a','',''),('b','b','','');
+            INSERT INTO settings VALUES ('last_boot_marker','old'),('system_paused_at','2026-12-01T00:00:00');
+            CREATE TRIGGER block_marker BEFORE INSERT ON settings WHEN new.key='last_boot_marker' BEGIN SELECT RAISE(ABORT,'busy'); END;
+        ").unwrap();
+        let count = || {
+            db.connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM reminders WHERE next_trigger IS NOT NULL",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert!(reconcile_schedule_for_boot(&db, Some("new".into())).is_err());
+        assert_eq!(count(), 0);
+        {
+            let conn = db.connection().unwrap();
+            assert_eq!(
+                crate::settings::read_value(&conn, LAST_BOOT_MARKER_KEY).as_deref(),
+                Some("old")
+            );
+            assert!(crate::commands::setting_timestamp(
+                &conn,
+                crate::commands::SYSTEM_PAUSED_AT_KEY
+            )
+            .is_some());
+            conn.execute_batch("DROP TRIGGER block_marker").unwrap();
+        }
+        reconcile_schedule_for_boot(&db, Some("new".into())).unwrap();
+        assert_eq!(count(), 2);
         assert_eq!(
-            super::initial_delay_minutes(
-                "default-drink",
-                "drink",
-                60,
-                &[
-                    ("default-drink", "drink", 60),
-                    ("default-rest", "rest", 50),
-                    ("default-eye-care", "eye_care", 20),
-                ]
-            ),
-            30
-        );
-        assert_eq!(
-            super::initial_delay_minutes(
-                "default-drink",
-                "drink",
-                60,
-                &[("default-drink", "drink", 60)]
-            ),
-            60
-        );
-        assert_eq!(
-            super::initial_delay_minutes(
-                "default-drink",
-                "drink",
-                60,
-                &[
-                    ("default-drink", "drink", 60),
-                    ("default-eye-care", "eye_care", 30),
-                ]
-            ),
-            15
-        );
-        assert_eq!(
-            super::initial_delay_minutes(
-                "default-drink",
-                "drink",
-                45,
-                &[
-                    ("default-drink", "drink", 45),
-                    ("default-eye-care", "eye_care", 20),
-                ]
-            ),
-            45
-        );
-        assert_eq!(
-            super::initial_delay_minutes(
-                "default-stand",
-                "stand",
-                60,
-                &[
-                    ("default-drink", "drink", 60),
-                    ("default-rest", "rest", 50),
-                    ("default-eye-care", "eye_care", 20),
-                    ("default-stand", "stand", 60),
-                ]
-            ),
-            55
-        );
-        assert_eq!(
-            super::initial_delay_minutes(
-                "default-stand",
-                "stand",
-                90,
-                &[
-                    ("default-drink", "drink", 75),
-                    ("default-rest", "rest", 60),
-                    ("default-eye-care", "eye_care", 30),
-                    ("default-stand", "stand", 90),
-                ]
-            ),
-            80
+            crate::settings::read_value(&db.connection().unwrap(), LAST_BOOT_MARKER_KEY).as_deref(),
+            Some("new")
         );
     }
 
@@ -1864,9 +1820,9 @@ mod tests {
                 .unwrap();
             }
 
-            reconcile_schedule_for_boot(&db, marker.clone());
+            reconcile_schedule_for_boot(&db, marker.clone()).unwrap();
             // Repeated starts during the same pause must also be harmless.
-            reconcile_schedule_for_boot(&db, marker);
+            reconcile_schedule_for_boot(&db, marker).unwrap();
 
             let conn = db.conn.lock().unwrap();
             let next: String = conn

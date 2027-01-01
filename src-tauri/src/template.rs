@@ -179,11 +179,15 @@ pub fn sync(conn: &Connection, language: &str) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare("SELECT id FROM reminders WHERE template_fields IS NULL OR id IN ('default-drink', 'default-rest', 'default-eye-care', 'default-stand')")?;
     let ids = stmt
         .query_map([], |r| r.get::<_, String>(0))?
+        .filter_map(crate::db::readable_row)
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
     for id in ids {
-        let reminder = crate::commands::get_reminder_by_id(conn, &id)
-            .map_err(rusqlite::Error::InvalidParameterName)?;
+        let Some(reminder) =
+            crate::db::readable_row(crate::commands::read_reminder_by_id(conn, &id)).transpose()?
+        else {
+            continue;
+        };
         let fields = fields(&reminder);
         let mut text = values(&reminder);
         if let Some(translated) = copy(&id, &reminder.reminder_type, language) {

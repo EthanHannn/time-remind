@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "preview",
+  "windows": [
+    "notification-preview"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "notification-layout",
+    "preview-data",
+    "core:window:allow-hide"
+  ]
+}

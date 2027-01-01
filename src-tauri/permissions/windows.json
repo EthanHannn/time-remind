@@ -1,0 +1,71 @@
+{
+  "permission": [
+    {
+      "identifier": "main-actions",
+      "commands": {
+        "allow": [
+          "hide_main_window",
+          "preview_notification",
+          "get_reminder_overview",
+          "create_reminder",
+          "update_reminder",
+          "delete_reminder",
+          "toggle_reminder",
+          "get_daily_stats",
+          "get_statistics",
+          "get_trend_stats",
+          "get_streak_stats",
+          "save_setting",
+          "save_settings",
+          "get_setting",
+          "get_platform_capabilities",
+          "export_data",
+          "import_data",
+          "toggle_all_reminders",
+          "set_temp_dnd",
+          "get_last_triggered",
+          "apply_reminder_mode",
+          "set_standing_reminder_enabled",
+          "reset_default_reminders"
+        ]
+      }
+    },
+    {
+      "identifier": "display-data",
+      "commands": {
+        "allow": [
+          "get_all_settings",
+          "get_reminders"
+        ]
+      }
+    },
+    {
+      "identifier": "notification-actions",
+      "commands": {
+        "allow": [
+          "respond_reminder",
+          "postpone_reminder",
+          "get_current_notification",
+          "release_notification",
+          "get_action_progress"
+        ]
+      }
+    },
+    {
+      "identifier": "notification-layout",
+      "commands": {
+        "allow": [
+          "resize_notification_window"
+        ]
+      }
+    },
+    {
+      "identifier": "preview-data",
+      "commands": {
+        "allow": [
+          "get_notification_preview"
+        ]
+      }
+    }
+  ]
+}

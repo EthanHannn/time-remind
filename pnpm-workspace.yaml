@@ -2,3 +2,9 @@ shellEmulator: true
 trustPolicy: no-downgrade
 allowBuilds:
   esbuild: true
+# 仅针对开发工具链中仍固定在旧版本的间接依赖，待上游升级后移除。
+overrides:
+  glob@>=9 <15.0.14: ^15.0.14
+  katex@>=0.11 <0.18.2: 0.18.10
+  minimatch@>=7 <11.0.8: ^11.0.8
+  semver@>=7 <7.8.6: ^7.8.6

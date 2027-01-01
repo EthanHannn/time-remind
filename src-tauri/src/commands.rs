@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -8,6 +8,7 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use crate::db::Database;
@@ -36,17 +37,14 @@ fn now_utc_string() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
-fn validate_backup_file_path(path: &str) -> Result<PathBuf, String> {
-    let path = PathBuf::from(path);
-    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
-        return Err(crate::errors::code("backupExtension"));
-    };
-
-    if !extension.eq_ignore_ascii_case("json") {
+fn validate_backup_file_path(path: &Path) -> Result<(), String> {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
         return Err(crate::errors::code("backupExtension"));
     }
-
-    Ok(path)
+    Ok(())
 }
 
 fn validate_backup_content_size(content: &str) -> Result<(), String> {
@@ -60,20 +58,68 @@ fn validate_backup_content_size(content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_existing_backup_file(path: &Path) -> Result<(), String> {
-    let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
+fn read_backup(path: &Path) -> Result<ExportData, String> {
+    validate_backup_file_path(path)?;
+    if !std::fs::symlink_metadata(path)
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err(crate::errors::code("invalidBackup"));
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
         return Err(crate::errors::code("invalidBackup"));
     }
-
     if metadata.len() > MAX_BACKUP_FILE_BYTES {
         return Err(crate::errors::params(
             "backupTooLarge",
             serde_json::json!({"max": 64}),
         ));
     }
+    // 文件在打开后仍可能增长，按同一文件句柄限制实际读取量。
+    let mut content = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_BACKUP_FILE_BYTES + 1)
+        .read_to_end(&mut content)
+        .map_err(|e| e.to_string())?;
+    if content.len() as u64 > MAX_BACKUP_FILE_BYTES {
+        return Err(crate::errors::params(
+            "backupTooLarge",
+            serde_json::json!({"max": 64}),
+        ));
+    }
+    let data = serde_json::from_slice(&content).map_err(|error| {
+        crate::app_log::warn(format!(
+            "备份解析失败，位置 {} 行 {} 列",
+            error.line(),
+            error.column()
+        ));
+        crate::errors::code("invalidBackup")
+    })?;
+    drop(content);
+    prepare_import_data(data)
+}
 
+// 先在目标目录独占创建临时文件，写入或同步失败时保留已有备份。
+fn replace_backup(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
+    validate_backup_file_path(path)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| crate::errors::code("invalidBackup"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    write(temp.as_file_mut()).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.error.to_string())?;
     Ok(())
+}
+
+fn write_backup(path: &Path, data: &ExportData) -> Result<(), String> {
+    let content = serde_json::to_string(data).map_err(|e| e.to_string())?;
+    validate_backup_content_size(&content)?;
+    replace_backup(path, |file| file.write_all(content.as_bytes()))
 }
 
 #[cfg(test)]
@@ -163,7 +209,9 @@ pub(crate) fn pause_all_reminders(conn: &Connection) -> Result<(), String> {
     if all_reminders_paused(conn) {
         return Ok(());
     }
-    let now = now_utc_string();
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let conn = &tx;
+    let now = Utc::now();
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'true')",
         [ALL_REMINDERS_PAUSED_KEY],
@@ -171,10 +219,14 @@ pub(crate) fn pause_all_reminders(conn: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-        (ALL_REMINDERS_PAUSED_AT_KEY, &now),
+        (
+            ALL_REMINDERS_PAUSED_AT_KEY,
+            now.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        ),
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    crate::lifecycle::interrupt_in_transaction(conn, None, now)?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn shift_enabled_reminder_schedule(
@@ -200,6 +252,9 @@ fn shift_enabled_reminder_schedule(
         .map_err(|e| e.to_string())?;
     drop(stmt);
 
+    let mut update = conn
+        .prepare("UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3")
+        .map_err(|e| e.to_string())?;
     for (id, interval_minutes, next_trigger) in reminders {
         let new_next = next_trigger
             .and_then(|value| NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S").ok())
@@ -208,11 +263,9 @@ fn shift_enabled_reminder_schedule(
             .format("%Y-%m-%dT%H:%M:%S")
             .to_string();
 
-        conn.execute(
-            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
-            (&new_next, &now_str, &id),
-        )
-        .map_err(|e| e.to_string())?;
+        update
+            .execute((&new_next, &now_str, &id))
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -236,14 +289,18 @@ fn shift_enabled_reminder_schedule_for_temp_dnd(
         .map_err(|e| e.to_string())?;
     drop(stmt);
 
+    let mut update = conn
+        .prepare("UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3")
+        .map_err(|e| e.to_string())?;
+    let base = schedule_base(conn, now);
     for (id, interval_minutes, next_trigger) in reminders {
         let new_next = next_trigger
             .and_then(|value| NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S").ok())
             .map(|timestamp| timestamp.and_utc())
-            .filter(|timestamp| *timestamp > schedule_base(conn, now))
+            .filter(|timestamp| *timestamp > base)
             .map(|timestamp| timestamp + Duration::seconds(paused_seconds))
             .unwrap_or_else(|| {
-                if schedule_base(conn, now) < now {
+                if base < now {
                     NaiveDateTime::parse_from_str(
                         &build_next_trigger_for_state_at(conn, interval_minutes, now),
                         "%Y-%m-%dT%H:%M:%S",
@@ -257,11 +314,9 @@ fn shift_enabled_reminder_schedule_for_temp_dnd(
             .format("%Y-%m-%dT%H:%M:%S")
             .to_string();
 
-        conn.execute(
-            "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
-            (&new_next, &now_str, &id),
-        )
-        .map_err(|e| e.to_string())?;
+        update
+            .execute((&new_next, &now_str, &id))
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -349,6 +404,7 @@ fn start_temp_dnd_at(
     )
     .map_err(|e| e.to_string())?;
 
+    crate::lifecycle::interrupt_in_transaction(conn, None, now)?;
     transaction.commit().map_err(|error| error.to_string())
 }
 
@@ -410,6 +466,8 @@ fn resume_all_reminders_at(conn: &Connection, now: chrono::DateTime<Utc>) -> Res
     if !all_reminders_paused(conn) {
         return Ok(());
     }
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let conn = &tx;
     let paused_at = conn
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -446,7 +504,7 @@ fn resume_all_reminders_at(conn: &Connection, now: chrono::DateTime<Utc>) -> Res
         [ALL_REMINDERS_PAUSED_AT_KEY],
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn build_next_trigger_from_parts(
@@ -567,6 +625,10 @@ fn validate_response_action(action: &str) -> Result<(), String> {
 }
 
 pub(crate) fn get_reminder_by_id(conn: &Connection, id: &str) -> Result<Reminder, String> {
+    read_reminder_by_id(conn, id).map_err(|e| e.to_string())
+}
+
+pub(crate) fn read_reminder_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Reminder> {
     conn.query_row(
         "SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields FROM reminders WHERE id = ?1",
         [id],
@@ -593,7 +655,6 @@ pub(crate) fn get_reminder_by_id(conn: &Connection, id: &str) -> Result<Reminder
             })
         },
     )
-    .map_err(|e| e.to_string())
 }
 
 fn collect_export_data(conn: &Connection) -> Result<ExportData, String> {
@@ -797,10 +858,7 @@ fn create_import_backup(app: &AppHandle, conn: &Connection) -> Result<String, St
         Uuid::new_v4()
     ));
     let snapshot = collect_export_data(conn)?;
-    let snapshot_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
-    validate_backup_content_size(&snapshot_json)?;
-
-    std::fs::write(&backup_path, snapshot_json).map_err(|e| e.to_string())?;
+    write_backup(&backup_path, &snapshot)?;
     prune_backup_files(&backup_dir, &backup_path, 10)?;
 
     Ok(backup_path.to_string_lossy().into_owned())
@@ -821,14 +879,19 @@ pub(crate) fn read_scheduled_reminders(
     conn: &Connection,
     due_by: Option<&str>,
 ) -> Result<Vec<Reminder>, String> {
+    // 分开准备两种查询，后台空闲时直接定位到期索引，不遍历未到期项。
+    const SELECT: &str = "SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields FROM reminders";
+    static ALL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{SELECT} ORDER BY created_at, rowid"));
+    static DUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("{SELECT} WHERE enabled = 1 AND next_trigger <= ?1 ORDER BY created_at, rowid")
+    });
     let mut stmt = conn
-        .prepare_cached("SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields
-                         FROM reminders WHERE ?1 IS NULL OR (enabled = 1 AND next_trigger <= ?1)
-                         ORDER BY created_at")
+        .prepare_cached(if due_by.is_some() { &DUE } else { &ALL })
         .map_err(|e| e.to_string())?;
 
     let reminders = stmt
-        .query_map([due_by], |row| {
+        .query_map(rusqlite::params_from_iter(due_by), |row| {
             Ok(Reminder {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -1225,51 +1288,41 @@ pub fn toggle_reminder(
     scheduler: State<'_, Scheduler>,
     id: String,
 ) -> Result<Reminder, String> {
-    let conn = db.connection()?;
-    let now = now_utc_string();
-    let current = get_reminder_by_id(&conn, &id)?;
-
-    let enabled = !current.enabled;
-    let next_trigger = if enabled {
-        Some(build_next_trigger_for_state(
-            &conn,
-            current.interval_minutes,
-        ))
-    } else {
-        None
-    };
-
-    conn.execute(
-        "UPDATE reminders SET enabled = ?1, next_trigger = ?2, updated_at = ?3 WHERE id = ?4",
-        (enabled as i32, &next_trigger, &now, &id),
-    )
-    .map_err(|e| e.to_string())?;
-    if !enabled {
-        crate::lifecycle::interrupt(&conn, Some(&id), Utc::now())?;
+    let mut conn = db.connection()?;
+    let reminder = toggle_reminder_at(&mut conn, &id, Utc::now())?;
+    if !reminder.enabled {
         scheduler.release_notification(&id);
     }
-    drop(conn);
+    Ok(reminder)
+}
 
-    Ok(Reminder {
-        id: current.id,
-        template_fields: current.template_fields,
-        name: current.name,
-        reminder_type: current.reminder_type,
-        icon: current.icon,
-        message: current.message,
-        interval_minutes: current.interval_minutes,
-        break_duration_minutes: current.break_duration_minutes,
-        break_notification_enabled: current.break_notification_enabled,
-        action_enabled: current.action_enabled,
-        action_title: current.action_title,
-        action_message: current.action_message,
-        action_duration_seconds: current.action_duration_seconds,
-        action_completion_mode: current.action_completion_mode,
-        enabled,
-        next_trigger,
-        created_at: current.created_at,
-        updated_at: now,
-    })
+fn toggle_reminder_at(
+    conn: &mut Connection,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<Reminder, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut reminder = get_reminder_by_id(&tx, id)?;
+    reminder.enabled = !reminder.enabled;
+    reminder.next_trigger = reminder
+        .enabled
+        .then(|| build_next_trigger_for_state_at(&tx, reminder.interval_minutes, now));
+    reminder.updated_at = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+    tx.execute(
+        "UPDATE reminders SET enabled = ?1, next_trigger = ?2, updated_at = ?3 WHERE id = ?4",
+        (
+            reminder.enabled,
+            &reminder.next_trigger,
+            &reminder.updated_at,
+            id,
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    if !reminder.enabled {
+        crate::lifecycle::interrupt_in_transaction(&tx, Some(id), now)?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reminder)
 }
 
 /// 记录提醒响应
@@ -1431,17 +1484,14 @@ fn reschedule_staggered_reminders_in_tx(
         .map_err(|e| e.to_string())?;
     drop(stmt);
 
-    let entries: Vec<(&str, &str, i64)> = enabled_rows
-        .iter()
-        .map(|(id, rtype, interval)| (id.as_str(), rtype.as_str(), *interval))
-        .collect();
+    let intervals = crate::EnabledIntervals::new(enabled_rows.iter().map(|r| r.2));
     let now_str = now.format("%Y-%m-%dT%H:%M:%S").to_string();
 
     for (id, rtype, interval) in &enabled_rows {
         if !targets.contains(id.as_str()) {
             continue;
         }
-        let delay = crate::initial_delay_minutes(id, rtype, *interval, &entries);
+        let delay = intervals.delay(rtype, *interval);
         let next_trigger = build_next_trigger_for_state_at(tx, delay, now);
         tx.execute(
             "UPDATE reminders SET next_trigger = ?1, updated_at = ?2 WHERE id = ?3",
@@ -1848,25 +1898,6 @@ pub fn get_platform_capabilities() -> PlatformCapabilities {
     PlatformCapabilities::current()
 }
 
-/// 清理旧日志（保留指定天数）
-#[tauri::command]
-pub fn cleanup_old_logs(db: State<'_, Database>, keep_days: Option<i64>) -> Result<i64, String> {
-    let conn = db.connection()?;
-    let keep_days = keep_days.unwrap_or(90);
-    let cutoff_date = (Utc::now() - chrono::Duration::days(keep_days))
-        .format("%Y-%m-%d")
-        .to_string();
-
-    let deleted = conn
-        .execute(
-            "DELETE FROM reminder_logs WHERE triggered_at < ?1",
-            [&cutoff_date],
-        )
-        .map_err(|e| e.to_string())?;
-
-    Ok(deleted as i64)
-}
-
 /// 导出数据结构
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportData {
@@ -1894,12 +1925,7 @@ fn prepare_import_data(mut data: ExportData) -> Result<ExportData, String> {
                 "soundEnabled" => ("sound_enabled", "boolean"),
                 "soundPreset" => ("sound_preset", "string"),
                 "soundVolume" => ("sound_volume", "number"),
-                _ => {
-                    return Err(crate::errors::params(
-                        "invalidSetting",
-                        serde_json::json!({"key": field}),
-                    ))
-                }
+                _ => return Err(crate::errors::code("invalidBackup")),
             };
             let typed = match expected {
                 "string" => value.is_string(),
@@ -1911,7 +1937,7 @@ fn prepare_import_data(mut data: ExportData) -> Result<ExportData, String> {
             if !typed {
                 return Err(crate::errors::params(
                     "invalidSetting",
-                    serde_json::json!({"key": field}),
+                    serde_json::json!({"key": key}),
                 ));
             }
             let text = value
@@ -2024,13 +2050,55 @@ pub struct ImportResult {
     pub settings_imported: usize,
     pub skipped_logs: usize,
     pub autostart_sync_failed: bool,
+    pub refresh_failed: bool,
 }
 
-/// 导出所有数据
+// 只有主窗口可以发起操作。路径由原生对话框提供，备份正文不穿过前端。
+fn choose_backup(window: &tauri::WebviewWindow, save: bool) -> Result<Option<PathBuf>, String> {
+    if window.label() != "main" {
+        return Err(crate::errors::code("unavailable"));
+    }
+    let dialog = window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .add_filter("JSON", &["json"]);
+    let selected = if save {
+        dialog
+            .set_file_name("time-remind-backup.json")
+            .blocking_save_file()
+    } else {
+        dialog.blocking_pick_file()
+    };
+    selected
+        .map(|file| {
+            file.into_path()
+                .map_err(|_| crate::errors::code("invalidBackup"))
+        })
+        .transpose()
+}
+
+fn export_selected(
+    path: Option<PathBuf>,
+    collect: impl FnOnce() -> Result<ExportData, String>,
+) -> Result<bool, String> {
+    let Some(path) = path else { return Ok(false) };
+    validate_backup_file_path(&path)?;
+    write_backup(&path, &collect()?)?;
+    Ok(true)
+}
+
 #[tauri::command]
-pub fn export_data(db: State<'_, Database>) -> Result<ExportData, String> {
-    let conn = db.connection()?;
-    collect_export_data(&conn)
+pub async fn export_data(window: tauri::WebviewWindow) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_selected(choose_backup(&window, true)?, || {
+            let db = window.state::<Database>();
+            let conn = db.connection()?;
+            collect_export_data(&conn)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn import_reminders(
@@ -2092,27 +2160,35 @@ fn import_reminders(
     Ok(())
 }
 
-/// 导入数据
 #[tauri::command]
-pub fn import_data(
-    app: AppHandle,
-    db: State<'_, Database>,
-    scheduler: State<'_, Scheduler>,
-    data: serde_json::Value,
-    mode: Option<ImportMode>,
-) -> Result<ImportResult, String> {
-    let data = prepare_import_data(serde_json::from_value(data).map_err(|error| {
-        crate::app_log::warn(format!("Invalid backup: {error}"));
-        crate::errors::code("invalidBackup")
-    })?)?;
+pub async fn import_data(
+    window: tauri::WebviewWindow,
+    mode: ImportMode,
+) -> Result<Option<ImportResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = choose_backup(&window, false)? else {
+            return Ok(None);
+        };
+        let data = read_backup(&path)?;
+        apply_backup(window.app_handle().clone(), data, mode).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
-    let mode = mode.unwrap_or_default();
+fn apply_backup(
+    app: AppHandle,
+    data: ExportData,
+    mode: ImportMode,
+) -> Result<ImportResult, String> {
+    let db = app.state::<Database>();
+    let scheduler = app.state::<Scheduler>();
     let mut conn = db.connection()?;
     let backup_path = create_import_backup(&app, &conn)?;
     let (logs_imported, skipped_logs, settings_imported) =
         restore::apply(&mut conn, &data, &mode, Utc::now())?;
 
-    scheduler.clear_all_active(&conn)?;
+    scheduler.clear_committed_notifications(&conn);
     if all_reminders_paused(&conn) {
         crate::set_tray_visual_state(&app, crate::TrayVisualState::Muted);
     }
@@ -2136,19 +2212,20 @@ pub fn import_data(
     if let Some(error) = &autostart_warning {
         crate::app_log::warn(format!("Imported autostart sync failed: {error}"));
     }
+    // 事务已经提交，刷新失败只能提示重新加载，不能引导用户再次导入。
     crate::refresh_tray_menu_text(&app, &language);
-    let _ = app.emit("settings:changed", ());
-    app.emit("reminders:changed", ())
-        .map_err(|e| e.to_string())?;
+    let settings_failed = app.emit("settings:changed", ()).is_err();
+    let reminders_failed = app.emit("reminders:changed", ()).is_err();
 
     Ok(ImportResult {
         mode,
-        backup_path: backup_path.clone(),
+        backup_path,
         reminders_imported: data.reminders.len(),
         logs_imported,
         settings_imported,
         skipped_logs,
         autostart_sync_failed: autostart_warning.is_some(),
+        refresh_failed: settings_failed || reminders_failed,
     })
 }
 
@@ -2177,29 +2254,6 @@ fn reconcile_imported_autostart(app: &AppHandle, desired: bool) -> Result<(), St
     }
 }
 
-/// 写入文件
-#[tauri::command]
-pub fn write_file(path: String, content: String) -> Result<(), String> {
-    let path = validate_backup_file_path(&path)?;
-    validate_backup_content_size(&content)?;
-    std::fs::write(&path, &content).map_err(|e| e.to_string())
-}
-
-/// 读取文件
-#[tauri::command]
-pub fn read_file(path: String) -> Result<String, String> {
-    let path = validate_backup_file_path(&path)?;
-    validate_existing_backup_file(&path)?;
-    let mut content = String::new();
-    std::fs::File::open(&path)
-        .map_err(|e| e.to_string())?
-        .take(MAX_BACKUP_FILE_BYTES + 1)
-        .read_to_string(&mut content)
-        .map_err(|e| e.to_string())?;
-    validate_backup_content_size(&content)?;
-    Ok(content)
-}
-
 /// 批量切换所有提醒的启用状态
 #[tauri::command]
 pub fn toggle_all_reminders(
@@ -2215,7 +2269,7 @@ pub fn toggle_all_reminders(
         crate::set_tray_visual_state(&app, crate::TrayVisualState::Idle);
     } else {
         pause_all_reminders(&conn)?;
-        scheduler.clear_all_active(&conn)?;
+        scheduler.clear_committed_notifications(&conn);
         crate::set_tray_visual_state(&app, crate::TrayVisualState::Muted);
     }
     drop(conn);
@@ -2237,7 +2291,7 @@ pub fn set_temp_dnd(
     let conn = db.connection()?;
     start_temp_dnd(&conn, minutes)?;
 
-    scheduler.clear_all_active(&conn)?;
+    scheduler.clear_committed_notifications(&conn);
     drop(conn);
     app.emit("reminders:changed", ())
         .map_err(|e| e.to_string())?;
@@ -2495,15 +2549,13 @@ mod tests {
 
     #[test]
     fn accepts_json_backup_file_path() {
-        let path = validate_backup_file_path("backup.JSON").expect("json path should be accepted");
-
-        assert_eq!(path, PathBuf::from("backup.JSON"));
+        assert!(validate_backup_file_path(Path::new("backup.JSON")).is_ok());
     }
 
     #[test]
     fn rejects_non_json_backup_file_path() {
-        let error =
-            validate_backup_file_path("backup.txt").expect_err("non-json path should be rejected");
+        let error = validate_backup_file_path(Path::new("backup.txt"))
+            .expect_err("non-json path should be rejected");
 
         assert_eq!(error, crate::errors::code("backupExtension"));
     }
@@ -2536,17 +2588,57 @@ mod tests {
                 responded_at: Some("2026-10-10T01:00:20".into()),
             });
         }
-        let content = serde_json::to_string_pretty(&data).unwrap();
-        assert!(content.len() > 2 * 1024 * 1024);
-        let path = std::env::temp_dir()
-            .join(format!("time-remind-{}.json", Uuid::new_v4()))
-            .to_string_lossy()
-            .into_owned();
-        write_file(path.clone(), content).unwrap();
-        let restored: ExportData = serde_json::from_str(&read_file(path.clone()).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        write_backup(&path, &data).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 2 * 1024 * 1024);
+        drop(data);
+        let restored = read_backup(&path).unwrap();
         assert_eq!(restored.logs.len(), 210_000);
-        validate_import_data(&restored).unwrap();
-        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cancelled_or_invalid_export_does_not_read_history() {
+        assert!(!export_selected(None, || panic!("取消后不应读取数据")).unwrap());
+        assert!(export_selected(Some("backup.txt".into()), || panic!(
+            "路径无效时不应读取数据"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn interrupted_write_preserves_previous_backup_and_removes_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        std::fs::write(&path, b"previous").unwrap();
+        assert!(replace_backup(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("disk full"))
+        })
+        .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        replace_backup(&path, |file| file.write_all(b"complete")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"complete");
+    }
+
+    #[test]
+    fn selected_backup_rejects_invalid_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        std::fs::write(&path, br#"{"version":"private"}"#).unwrap();
+        assert_eq!(
+            read_backup(&path).unwrap_err(),
+            crate::errors::code("invalidBackup")
+        );
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_BACKUP_FILE_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            read_backup(&path).unwrap_err(),
+            crate::errors::params("backupTooLarge", serde_json::json!({"max":64}))
+        );
     }
 
     #[test]

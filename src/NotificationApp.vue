@@ -316,6 +316,23 @@ function handlePreviewKeydown(event: KeyboardEvent) {
     closeNotificationWindow()
 }
 
+// 预览事件不传设置，连续点击时只展示最后一次成功回读的内容。
+async function syncPreview() {
+  snapshotRequest?.abort()
+  const request = new AbortController()
+  snapshotRequest = request
+  const revision = ++notificationRevision
+  try {
+    const preview = await withTimeout(invoke<NotificationPreviewRequest | null>('get_notification_preview'), t('feedback.loadTimeout'), request.signal)
+    if (preview && !disposed && revision === notificationRevision)
+      await showPreview(preview)
+  }
+  catch {
+    if (!disposed && revision === notificationRevision)
+      closeNotificationWindow()
+  }
+}
+
 async function refreshReminderCopy() {
   const id = reminderId.value
   const revision = notificationRevision
@@ -346,18 +363,15 @@ onMounted(async () => {
       return
 
     const appWindow = getCurrentWebviewWindow()
-    const stop = await appWindow.listen<NotificationPreviewRequest>('notification:preview', (event) => {
-      void showPreview(event.payload)
+    const stop = await appWindow.listen('notification:preview', () => {
+      void syncPreview()
     })
     if (disposed) {
       stop()
       return
     }
     unlistenPreview = stop
-    const revision = notificationRevision
-    const initial = await invoke<NotificationPreviewRequest | null>('get_notification_preview')
-    if (initial && !disposed && revision === notificationRevision)
-      await showPreview(initial)
+    await syncPreview()
     return
   }
   await connectNotifications()
@@ -368,7 +382,7 @@ function presentNotification(data: NotificationPayload) {
     return
   latestQueueRevision = data.queue_revision
   pendingCount.value = Math.max(0, Number(data.pending_count || 0))
-  // 同一实例可能从事件和启动快照各到达一次，不能重放提示音或重置计时。
+  // 启动回读与队列更新可能重叠，同一实例不重放提示音或重置计时。
   if (visible.value && notificationId.value === data.notification_id)
     return
 
@@ -420,7 +434,7 @@ function updateQueue(data: NotificationQueuePayload) {
     return
   }
   if (data.current_notification_id && data.current_notification_id !== notificationId.value) {
-    // 后续入队消息可能先于当前弹窗的展示事件到达，主动取回最新内容。
+    // 只有通知窗口可以读取当前提醒正文，后到的旧快照按队列版本丢弃。
     if (visible.value)
       closeNotificationWindow()
     void syncCurrentNotification()
@@ -473,7 +487,6 @@ async function connectNotifications() {
   try {
     await notificationEvents.connect(listen => Promise.all([
       listen('settings:changed', () => { void loadDisplaySettings().then(refreshReminderCopy) }),
-      listen<NotificationPayload>('notification:show', ({ payload }) => presentNotification(payload)),
       listen<NotificationQueuePayload>('notification:queue-updated', ({ payload }) => updateQueue(payload)),
       listen('system:paused', pauseLocalTimers),
       listen<ResumePayload>('system:resumed', ({ payload }) => { void resumeLocalTimers(payload) }),

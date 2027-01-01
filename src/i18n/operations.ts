@@ -1,6 +1,6 @@
 import type { Language } from './messages'
 
-const keys = ['unexpected', 'backupExtension', 'backupTooLarge', 'invalidBackup', 'unsupportedBackupVersion', 'invalidSetting', 'invalidReminder', 'unavailable', 'actionRunning', 'actionPending', 'invalidDate', 'dndRange', 'importSummary', 'autostartSyncFailed'] as const
+const keys = ['unexpected', 'backupExtension', 'backupTooLarge', 'invalidBackup', 'unsupportedBackupVersion', 'invalidSetting', 'invalidReminder', 'unavailable', 'actionRunning', 'actionPending', 'invalidDate', 'dndRange', 'importSummary', 'autostartSyncFailed', 'importStartup', 'importRefresh'] as const
 const translations: Record<Language, string[]> = {
   'zh-CN': [
     '操作未完成，请重试。详细原因已记录到日志。',
@@ -17,6 +17,8 @@ const translations: Record<Language, string[]> = {
     '免打扰时间必须为 {min}–{max} 分钟。',
     '{mode}完成。提醒：{reminders}，日志：{logs}，设置：{settings}，跳过日志：{skipped}。导入前备份：{path}',
     '数据已导入，但开机启动设置同步失败，请在设置中重新开启或关闭开机启动。',
+    '导入可能更改本机的开机启动和静默启动设置。',
+    '数据已导入，部分信息未刷新。请重新打开应用核对设置。',
   ],
   'zh-TW': [
     '操作未完成，請重試。詳細原因已記錄到日誌。',
@@ -33,6 +35,8 @@ const translations: Record<Language, string[]> = {
     '勿擾時間必須為 {min}–{max} 分鐘。',
     '{mode}完成。提醒：{reminders}，日誌：{logs}，設定：{settings}，略過日誌：{skipped}。匯入前備份：{path}',
     '資料已匯入，但開機啟動設定同步失敗，請在設定中重新開啟或關閉開機啟動。',
+    '匯入可能變更本機的開機啟動和靜默啟動設定。',
+    '資料已匯入，部分資訊尚未更新。請重新開啟應用程式確認設定。',
   ],
   'en-US': [
     'The operation could not be completed. Please retry. Details were logged.',
@@ -49,6 +53,8 @@ const translations: Record<Language, string[]> = {
     'Do not disturb duration must be {min}–{max} minutes.',
     '{mode} complete. Reminders: {reminders}; logs: {logs}; settings: {settings}; skipped logs: {skipped}. Backup before import: {path}',
     'Data was imported, but startup settings could not be synced. Turn startup on or off again in Settings.',
+    'Importing may change automatic and silent startup on this device.',
+    'Data imported. Some items did not refresh. Reopen the app to check your settings.',
   ],
   'ja-JP': [
     '操作を完了できませんでした。再試行してください。詳細はログに記録されています。',
@@ -65,6 +71,8 @@ const translations: Record<Language, string[]> = {
     '通知停止時間は {min}～{max} 分にしてください。',
     '{mode}が完了しました。リマインダー：{reminders}、ログ：{logs}、設定：{settings}、スキップしたログ：{skipped}。読込前のバックアップ：{path}',
     'データは読み込まれましたが、自動起動の同期に失敗しました。設定で自動起動を再度切り替えてください。',
+    'インポートすると、この端末の自動起動とサイレント起動の設定が変更される場合があります。',
+    'インポートが完了しました。一部の情報が更新されていません。アプリを開き直して設定を確認してください。',
   ],
   'ko-KR': [
     '작업을 완료하지 못했습니다. 다시 시도하세요. 자세한 내용은 로그에 기록되었습니다.',
@@ -81,6 +89,8 @@ const translations: Record<Language, string[]> = {
     '방해 금지 시간은 {min}–{max}분이어야 합니다.',
     '{mode} 완료. 알림: {reminders}, 로그: {logs}, 설정: {settings}, 건너뛴 로그: {skipped}. 가져오기 전 백업: {path}',
     '데이터를 가져왔으나 자동 시작 설정을 동기화하지 못했습니다. 설정에서 자동 시작을 다시 켜거나 끄세요.',
+    '가져오면 이 기기의 자동 시작 및 조용히 시작 설정이 변경될 수 있습니다.',
+    '가져오기가 완료되었으나 일부 정보가 갱신되지 않았습니다. 앱을 다시 열어 설정을 확인하세요.',
   ],
   'fr-FR': [
     'L’opération a échoué. Réessayez. Les détails ont été enregistrés dans le journal.',
@@ -97,6 +107,8 @@ const translations: Record<Language, string[]> = {
     'La durée sans dérangement doit être de {min} à {max} minutes.',
     '{mode} terminé. Rappels : {reminders} ; journaux : {logs} ; réglages : {settings} ; journaux ignorés : {skipped}. Sauvegarde avant import : {path}',
     'Les données ont été importées, mais les réglages de démarrage n’ont pas été synchronisés. Réactivez ou désactivez le démarrage dans les paramètres.',
+    'L’importation peut modifier le démarrage automatique et silencieux sur cet appareil.',
+    'Données importées. Certaines informations ne sont pas à jour. Rouvrez l’application pour vérifier vos réglages.',
   ],
   'de-DE': [
     'Der Vorgang konnte nicht abgeschlossen werden. Bitte erneut versuchen. Details wurden protokolliert.',
@@ -113,6 +125,8 @@ const translations: Record<Language, string[]> = {
     'Die Ruhezeit muss {min}–{max} Minuten betragen.',
     '{mode} abgeschlossen. Erinnerungen: {reminders}; Protokolle: {logs}; Einstellungen: {settings}; übersprungene Protokolle: {skipped}. Sicherung vor dem Import: {path}',
     'Die Daten wurden importiert, aber die Starteinstellungen konnten nicht synchronisiert werden. Schalten Sie den Autostart in den Einstellungen erneut ein oder aus.',
+    'Der Import kann den automatischen und stillen Start auf diesem Gerät ändern.',
+    'Daten importiert. Einige Angaben wurden nicht aktualisiert. Öffnen Sie die App erneut und prüfen Sie die Einstellungen.',
   ],
   'vi-VN': [
     'Không thể hoàn tất thao tác. Vui lòng thử lại. Chi tiết đã được ghi vào nhật ký.',
@@ -129,6 +143,8 @@ const translations: Record<Language, string[]> = {
     'Thời gian không làm phiền phải từ {min} đến {max} phút.',
     '{mode} hoàn tất. Nhắc nhở: {reminders}; nhật ký: {logs}; cài đặt: {settings}; nhật ký bỏ qua: {skipped}. Sao lưu trước khi nhập: {path}',
     'Đã nhập dữ liệu nhưng không thể đồng bộ cài đặt khởi động. Hãy bật hoặc tắt lại tự khởi động trong cài đặt.',
+    'Việc nhập có thể thay đổi chế độ tự khởi động và khởi động ẩn trên thiết bị này.',
+    'Đã nhập dữ liệu. Một số thông tin chưa được cập nhật. Hãy mở lại ứng dụng để kiểm tra cài đặt.',
   ],
   'th-TH': [
     'ดำเนินการไม่สำเร็จ โปรดลองอีกครั้ง รายละเอียดถูกบันทึกไว้แล้ว',
@@ -145,6 +161,8 @@ const translations: Record<Language, string[]> = {
     'ระยะเวลาห้ามรบกวนต้องเป็น {min}–{max} นาที',
     '{mode}เสร็จแล้ว การเตือน: {reminders}; บันทึก: {logs}; การตั้งค่า: {settings}; บันทึกที่ข้าม: {skipped} สำรองก่อนนำเข้า: {path}',
     'นำเข้าข้อมูลแล้ว แต่ซิงค์การตั้งค่าเริ่มต้นไม่สำเร็จ โปรดเปิดหรือปิดการเริ่มอัตโนมัติอีกครั้งในการตั้งค่า',
+    'การนำเข้าอาจเปลี่ยนการตั้งค่าเริ่มอัตโนมัติและเริ่มแบบเงียบในอุปกรณ์นี้',
+    'นำเข้าข้อมูลแล้ว ข้อมูลบางส่วนยังไม่อัปเดต โปรดเปิดแอปอีกครั้งเพื่อตรวจสอบการตั้งค่า',
   ],
   'ms-MY': [
     'Operasi tidak dapat diselesaikan. Cuba lagi. Butiran telah direkodkan dalam log.',
@@ -161,6 +179,8 @@ const translations: Record<Language, string[]> = {
     'Tempoh jangan ganggu mestilah {min}–{max} minit.',
     '{mode} selesai. Peringatan: {reminders}; log: {logs}; tetapan: {settings}; log dilangkau: {skipped}. Sandaran sebelum import: {path}',
     'Data diimport tetapi tetapan permulaan gagal disegerakkan. Hidupkan atau matikan semula permulaan automatik dalam tetapan.',
+    'Import boleh mengubah tetapan mula automatik dan senyap pada peranti ini.',
+    'Data telah diimport. Sesetengah maklumat belum dikemas kini. Buka semula aplikasi untuk menyemak tetapan.',
   ],
   'km-KH': [
     'មិនអាចបញ្ចប់ប្រតិបត្តិការបានទេ។ សូមព្យាយាមម្ដងទៀត។ ព័ត៌មានលម្អិតត្រូវបានកត់ត្រា។',
@@ -177,6 +197,8 @@ const translations: Record<Language, string[]> = {
     'រយៈពេលកុំរំខានត្រូវជា {min}–{max} នាទី។',
     '{mode}បានបញ្ចប់។ ការរំលឹក៖ {reminders} កំណត់ហេតុ៖ {logs} ការកំណត់៖ {settings} កំណត់ហេតុរំលង៖ {skipped}។ បម្រុងទុកមុននាំចូល៖ {path}',
     'បាននាំចូលទិន្នន័យ ប៉ុន្តែមិនអាចធ្វើសមកាលកម្មការកំណត់ចាប់ផ្ដើមបានទេ។ សូមបើក ឬបិទការចាប់ផ្ដើមស្វ័យប្រវត្តិម្ដងទៀតក្នុងការកំណត់។',
+    'ការនាំចូលអាចប្តូរការកំណត់ចាប់ផ្ដើមដោយស្វ័យប្រវត្តិ និងដោយស្ងាត់លើឧបករណ៍នេះ។',
+    'បាននាំចូលទិន្នន័យ។ ព័ត៌មានខ្លះមិនទាន់បានធ្វើបច្ចុប្បន្នភាពទេ។ សូមបើកកម្មវិធីឡើងវិញដើម្បីពិនិត្យការកំណត់។',
   ],
   'es-ES': [
     'No se pudo completar la operación. Inténtalo de nuevo. Los detalles se guardaron en el registro.',
@@ -193,6 +215,8 @@ const translations: Record<Language, string[]> = {
     'La duración de no molestar debe ser de {min} a {max} minutos.',
     '{mode} completada. Recordatorios: {reminders}; registros: {logs}; ajustes: {settings}; registros omitidos: {skipped}. Copia anterior a la importación: {path}',
     'Se importaron los datos, pero no se sincronizó el inicio automático. Vuelve a activarlo o desactivarlo en Ajustes.',
+    'La importación puede cambiar el inicio automático y silencioso en este dispositivo.',
+    'Datos importados. Parte de la información no se actualizó. Vuelve a abrir la aplicación para revisar los ajustes.',
   ],
   'pt-BR': [
     'Não foi possível concluir a operação. Tente novamente. Os detalhes foram registrados no log.',
@@ -209,6 +233,8 @@ const translations: Record<Language, string[]> = {
     'A duração de não perturbe deve ser de {min} a {max} minutos.',
     '{mode} concluída. Lembretes: {reminders}; registros: {logs}; configurações: {settings}; registros ignorados: {skipped}. Backup anterior à importação: {path}',
     'Os dados foram importados, mas a inicialização automática não foi sincronizada. Ative ou desative essa opção novamente nas configurações.',
+    'A importação pode alterar a inicialização automática e silenciosa neste dispositivo.',
+    'Dados importados. Algumas informações não foram atualizadas. Reabra o aplicativo para conferir as configurações.',
   ],
   'id-ID': [
     'Operasi tidak dapat diselesaikan. Coba lagi. Rinciannya telah dicatat dalam log.',
@@ -225,6 +251,8 @@ const translations: Record<Language, string[]> = {
     'Durasi jangan ganggu harus {min}–{max} menit.',
     '{mode} selesai. Pengingat: {reminders}; log: {logs}; pengaturan: {settings}; log dilewati: {skipped}. Cadangan sebelum impor: {path}',
     'Data diimpor, tetapi pengaturan mulai otomatis gagal disinkronkan. Aktifkan atau nonaktifkan lagi di pengaturan.',
+    'Impor dapat mengubah pengaturan mulai otomatis dan senyap di perangkat ini.',
+    'Data telah diimpor. Sebagian informasi belum diperbarui. Buka kembali aplikasi untuk memeriksa pengaturan.',
   ],
   'it-IT': [
     'Impossibile completare l’operazione. Riprova. I dettagli sono stati salvati nel registro.',
@@ -241,6 +269,8 @@ const translations: Record<Language, string[]> = {
     'La durata di non disturbare deve essere di {min}–{max} minuti.',
     '{mode} completata. Promemoria: {reminders}; registri: {logs}; impostazioni: {settings}; registri ignorati: {skipped}. Backup prima dell’importazione: {path}',
     'Dati importati, ma le impostazioni di avvio non sono state sincronizzate. Riattiva o disattiva l’avvio automatico nelle impostazioni.',
+    'L’importazione può modificare l’avvio automatico e silenzioso su questo dispositivo.',
+    'Dati importati. Alcune informazioni non sono state aggiornate. Riapri l’app per controllare le impostazioni.',
   ],
   'ru-RU': [
     'Не удалось завершить операцию. Повторите попытку. Подробности записаны в журнал.',
@@ -257,6 +287,8 @@ const translations: Record<Language, string[]> = {
     'Длительность режима «Не беспокоить»: от {min} до {max} минут.',
     '{mode}: готово. Напоминания: {reminders}; записи: {logs}; настройки: {settings}; пропущенные записи: {skipped}. Копия до импорта: {path}',
     'Данные импортированы, но настройки автозапуска не синхронизированы. Повторно включите или выключите автозапуск в настройках.',
+    'Импорт может изменить настройки автозапуска и скрытого запуска на этом устройстве.',
+    'Данные импортированы. Часть информации не обновилась. Откройте приложение заново и проверьте настройки.',
   ],
   'tr-TR': [
     'İşlem tamamlanamadı. Lütfen yeniden deneyin. Ayrıntılar günlüğe kaydedildi.',
@@ -273,6 +305,8 @@ const translations: Record<Language, string[]> = {
     'Rahatsız etmeyin süresi {min}–{max} dakika olmalıdır.',
     '{mode} tamamlandı. Hatırlatıcılar: {reminders}; kayıtlar: {logs}; ayarlar: {settings}; atlanan kayıtlar: {skipped}. İçe aktarma öncesi yedek: {path}',
     'Veriler içe aktarıldı ancak başlangıç ayarları eşitlenemedi. Ayarlardan otomatik başlatmayı yeniden açın veya kapatın.',
+    'İçe aktarma bu cihazdaki otomatik ve sessiz başlatma ayarlarını değiştirebilir.',
+    'Veriler içe aktarıldı. Bazı bilgiler güncellenmedi. Ayarları kontrol etmek için uygulamayı yeniden açın.',
   ],
   'ar': [
     'تعذر إكمال العملية. حاول مجددًا. تم حفظ التفاصيل في السجل.',
@@ -289,6 +323,8 @@ const translations: Record<Language, string[]> = {
     'يجب أن تكون مدة عدم الإزعاج بين {min} و{max} دقيقة.',
     'اكتملت عملية {mode}. التذكيرات: {reminders}؛ السجلات: {logs}؛ الإعدادات: {settings}؛ السجلات المتجاوزة: {skipped}. النسخة قبل الاستيراد: {path}',
     'تم استيراد البيانات، لكن تعذرت مزامنة إعدادات بدء التشغيل. أعد تشغيل البدء التلقائي أو إيقافه في الإعدادات.',
+    'قد يغيّر الاستيراد إعدادات التشغيل التلقائي والصامت على هذا الجهاز.',
+    'تم استيراد البيانات، لكن بعض المعلومات لم تُحدَّث. أعد فتح التطبيق للتحقق من الإعدادات.',
   ],
   'hi-IN': [
     'कार्रवाई पूरी नहीं हो सकी। फिर कोशिश करें। विवरण लॉग में दर्ज किया गया है।',
@@ -305,6 +341,8 @@ const translations: Record<Language, string[]> = {
     'परेशान न करें की अवधि {min}–{max} मिनट होनी चाहिए।',
     '{mode} पूरी हुई। रिमाइंडर: {reminders}; लॉग: {logs}; सेटिंग: {settings}; छोड़े गए लॉग: {skipped}। आयात से पहले का बैकअप: {path}',
     'डेटा आयात हो गया, लेकिन स्टार्टअप सेटिंग सिंक नहीं हो सकी। सेटिंग में स्वचालित स्टार्टअप को फिर चालू या बंद करें।',
+    'आयात करने पर इस डिवाइस की अपने आप और बिना विंडो दिखाए शुरू होने की सेटिंग बदल सकती हैं।',
+    'डेटा आयात हो गया है। कुछ जानकारी अपडेट नहीं हुई। सेटिंग की जाँच के लिए ऐप दोबारा खोलें।',
   ],
 }
 

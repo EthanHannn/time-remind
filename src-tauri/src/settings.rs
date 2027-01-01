@@ -105,7 +105,8 @@ pub fn validate(key: &str, value: &str) -> Result<(), String> {
                     })
             })
         }
-        _ => false,
+        // 不把未知备份字段名当作可显示的配置名称传回界面。
+        _ => return Err(crate::errors::code("invalidBackup")),
     };
     if valid && value.len() <= 1024 * 1024 {
         Ok(())

@@ -50,6 +50,20 @@ function emit(name: string, payload: unknown = {}) {
 
 const notification = { queue_revision: 1, notification_id: 'instance-1', reminder_id: 'drink', name: 'Drink', action_enabled: true, action_duration_seconds: 10 }
 
+function queueUpdate(data: Pick<typeof notification, 'queue_revision' | 'notification_id' | 'reminder_id'>) {
+  emit('notification:queue-updated', {
+    queue_revision: data.queue_revision,
+    current_notification_id: data.notification_id,
+    current_reminder_id: data.reminder_id,
+    pending_count: 0,
+  })
+}
+
+function showNotification<T extends typeof notification>(data: T) {
+  mocks.invoke.mockResolvedValueOnce(data)
+  queueUpdate(data)
+}
+
 describe('notification cancellation', () => {
   let wrapper: ReturnType<typeof mount>
 
@@ -64,7 +78,7 @@ describe('notification cancellation', () => {
     mocks.sound.mockReset()
     wrapper = mount(NotificationApp)
     await flushPromises()
-    emit('notification:show', notification)
+    showNotification(notification)
     await flushPromises()
   })
 
@@ -74,8 +88,22 @@ describe('notification cancellation', () => {
     vi.useRealTimers()
   })
 
+  it('only reads the current notification through its command and ignores duplicate updates', async () => {
+    expect(mocks.listeners.has('notification:show')).toBe(false)
+    mocks.invoke.mockClear()
+    queueUpdate(notification)
+    await flushPromises()
+    expect(mocks.invoke).not.toHaveBeenCalled()
+    const next = { ...notification, queue_revision: 2, name: 'Current', notification_id: 'new-id' }
+    mocks.invoke.mockResolvedValueOnce(next)
+    queueUpdate(next)
+    await flushPromises()
+    expect(mocks.invoke).toHaveBeenCalledWith('get_current_notification')
+    expect(wrapper.get('.notification-title').text()).toBe('Current')
+  })
+
   it('shows an action enabled after the prompt opened and trusts the backend duration', async () => {
-    emit('notification:show', { ...notification, queue_revision: 2, notification_id: 'edited', action_enabled: false, action_duration_seconds: 0 })
+    showNotification({ ...notification, queue_revision: 2, notification_id: 'edited', action_enabled: false, action_duration_seconds: 0 })
     await flushPromises()
     mocks.invoke.mockResolvedValueOnce({ remaining_seconds: 120, duration_seconds: 180 })
     await wrapper.get('.complete-button').trigger('click')
@@ -151,7 +179,7 @@ describe('notification cancellation', () => {
   it('cannot dismiss the next instance with the previous prompt’s late timer', async () => {
     vi.setSystemTime(Date.now() + 60000)
     await vi.advanceTimersByTimeAsync(5000)
-    emit('notification:show', { ...notification, notification_id: 'fresh', queue_revision: 2 })
+    showNotification({ ...notification, notification_id: 'fresh', queue_revision: 2 })
     await flushPromises()
     await vi.advanceTimersByTimeAsync(2000)
     expect(mocks.invoke.mock.calls.some(([name]) => name === 'respond_reminder')).toBe(false)
@@ -208,7 +236,7 @@ describe('notification cancellation', () => {
       : original(command, args))
     wrapper = mount(NotificationApp)
     await flushPromises()
-    emit('notification:show', notification)
+    showNotification(notification)
     await flushPromises()
     await vi.advanceTimersByTimeAsync(3000)
     finish(notification)
@@ -244,11 +272,11 @@ describe('notification cancellation', () => {
     expect(mocks.sound).not.toHaveBeenCalled()
   })
 
-  it('recovers a prompt when a later queue revision arrives before the show event', async () => {
+  it('recovers a prompt when a later queue revision arrives first', async () => {
     const next = { ...notification, notification_id: 'second', name: 'Second' }
     mocks.invoke.mockResolvedValueOnce({ ...next, queue_revision: 3 })
     emit('notification:queue-updated', { queue_revision: 3, current_notification_id: 'second', current_reminder_id: 'drink' })
-    emit('notification:show', { ...next, queue_revision: 2 })
+    queueUpdate({ ...next, queue_revision: 2 })
     await flushPromises()
     expect(wrapper.get('.notification-title').text()).toBe('Second')
     expect(mocks.sound).toHaveBeenCalledTimes(2)
@@ -271,7 +299,7 @@ describe('notification cancellation', () => {
     wrapper = mount(NotificationApp)
     await flushPromises()
     expect(loads).toBe(1)
-    emit('notification:show', notification)
+    showNotification(notification)
     await flushPromises()
     finish({ theme: 'light', notification_appearance: 'minimal' })
     await flushPromises()
@@ -385,7 +413,7 @@ describe('notification cancellation', () => {
     }))
     await wrapper.find('.skip-button').trigger('click')
     emit('notification:queue-updated', { queue_revision: 2, current_reminder_id: null })
-    emit('notification:show', { ...notification, queue_revision: 3, notification_id: 'instance-2', name: 'New drink' })
+    showNotification({ ...notification, queue_revision: 3, notification_id: 'instance-2', name: 'New drink' })
     await flushPromises()
     finish()
     await flushPromises()
@@ -395,10 +423,11 @@ describe('notification cancellation', () => {
 
   it('does not restart a timer when cancelled settings finish loading', async () => {
     let finish!: (settings: Record<string, string>) => void
+    showNotification({ ...notification, queue_revision: 3, notification_id: 'slow-settings' })
     mocks.invoke.mockImplementationOnce(() => new Promise((resolve) => {
       finish = resolve
     }))
-    emit('notification:show', { ...notification, queue_revision: 3, notification_id: 'slow-settings' })
+    await flushPromises()
     emit('notification:queue-updated', { queue_revision: 2, current_reminder_id: null })
     emit('notification:queue-updated', { queue_revision: 4, current_reminder_id: null })
     finish({ theme: 'light', notification_duration: '5' })
@@ -409,7 +438,7 @@ describe('notification cancellation', () => {
   it('starts a fresh timeout after cancellation and resume', async () => {
     await vi.advanceTimersByTimeAsync(4000)
     emit('notification:queue-updated', { queue_revision: 2, current_reminder_id: null })
-    emit('notification:show', { ...notification, queue_revision: 3 })
+    showNotification({ ...notification, queue_revision: 3 })
     await flushPromises()
     await vi.advanceTimersByTimeAsync(1000)
     expect(mocks.invoke.mock.calls.filter(([command]) => command === 'respond_reminder')).toHaveLength(0)
@@ -435,9 +464,9 @@ describe('notification cancellation', () => {
     })
   })
 
-  it('does not resurrect a notification when show arrives after its cancellation', async () => {
+  it('does not resurrect a notification when an old queue update arrives after cancellation', async () => {
     emit('notification:queue-updated', { queue_revision: 2, current_reminder_id: null })
-    emit('notification:show', notification)
+    queueUpdate(notification)
     await vi.advanceTimersByTimeAsync(6000)
     expect(wrapper.find('.notification-shell').exists()).toBe(false)
     expect(mocks.invoke.mock.calls.filter(([command]) => command === 'respond_reminder')).toHaveLength(0)
@@ -487,7 +516,7 @@ describe('notification cancellation', () => {
 
   it('does not let stale visibility or completion events affect the next notification', async () => {
     emit('notification:completed', { notification_id: 'instance-1', reminder_id: 'drink', visible: true })
-    emit('notification:show', { ...notification, queue_revision: 2, notification_id: 'instance-2', name: 'Next drink' })
+    showNotification({ ...notification, queue_revision: 2, notification_id: 'instance-2', name: 'Next drink' })
     await flushPromises()
     emit('notification:visibility', { notification_id: 'instance-1', reminder_id: 'drink', visible: false })
     emit('notification:completed', { notification_id: 'instance-1', reminder_id: 'drink', visible: true })
@@ -498,16 +527,16 @@ describe('notification cancellation', () => {
   })
 
   it('shows the app name in the header tag for custom reminders while keeping built-in type labels', async () => {
-    emit('notification:show', { ...notification, queue_revision: 2, notification_id: 'custom-1', reminder_type: 'custom', name: 'Stand up' })
+    showNotification({ ...notification, queue_revision: 2, notification_id: 'custom-1', reminder_type: 'custom', name: 'Stand up' })
     await flushPromises()
     expect(wrapper.get('.notification-tag').text()).toBe('common.appName')
-    emit('notification:show', { ...notification, queue_revision: 3, notification_id: 'rest-1', reminder_type: 'rest', name: 'Rest' })
+    showNotification({ ...notification, queue_revision: 3, notification_id: 'rest-1', reminder_type: 'rest', name: 'Rest' })
     await flushPromises()
     expect(wrapper.get('.notification-tag').text()).toBe('Rest reminder')
   })
 
   it.each([true, false])('updates only the default rest title while counting (default: %s)', async (isDefault) => {
-    emit('notification:show', { ...notification, queue_revision: 2, notification_id: 'rest-2', reminder_type: 'rest', action_title: 'Custom rest', action_title_is_default: isDefault })
+    showNotification({ ...notification, queue_revision: 2, notification_id: 'rest-2', reminder_type: 'rest', action_title: 'Custom rest', action_title_is_default: isDefault })
     await flushPromises()
     await wrapper.get('.complete-button').trigger('click')
     await flushPromises()

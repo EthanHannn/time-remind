@@ -466,3 +466,98 @@ fn mode_reenables_actions_with_complete_copy_without_replacing_custom_text() {
     );
     assert_eq!(translated.action_message, "站起来活动肩颈");
 }
+
+#[test]
+fn failed_manual_pause_and_resume_are_atomic() {
+    let db = initialized();
+    let conn = db.connection().unwrap();
+    let before = due(&conn, "default-rest");
+    conn.execute_batch("CREATE TRIGGER reject_start BEFORE INSERT ON settings WHEN new.key='all_reminders_paused_at' BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+    assert!(pause_all_reminders(&conn).is_err());
+    assert!(!all_reminders_paused(&conn));
+    conn.execute_batch("DROP TRIGGER reject_start").unwrap();
+    pause_all_reminders(&conn).unwrap();
+    let start = setting_timestamp(&conn, ALL_REMINDERS_PAUSED_AT_KEY).unwrap();
+    let end = start + Duration::minutes(2);
+    conn.execute_batch("CREATE TRIGGER reject_resume BEFORE INSERT ON settings WHEN new.key='all_reminders_paused' BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+    assert!(resume_all_reminders_at(&conn, end).is_err());
+    assert!(all_reminders_paused(&conn));
+    assert_eq!(due(&conn, "default-rest"), before);
+    conn.execute_batch("DROP TRIGGER reject_resume").unwrap();
+    resume_all_reminders_at(&conn, end).unwrap();
+    assert_eq!(due(&conn, "default-rest"), before + Duration::minutes(2));
+    assert!(!all_reminders_paused(&conn));
+}
+
+#[test]
+fn failed_action_interruption_keeps_enabled_state_and_queue_record() {
+    let db = initialized();
+    let mut conn = db.connection().unwrap();
+    let reminder = get_reminder_by_id(&conn, "default-rest").unwrap();
+    crate::lifecycle::shown(&conn, &reminder.id, "alert", now()).unwrap();
+    crate::lifecycle::respond(&conn, &reminder, "alert", "completed", None, now()).unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_log BEFORE INSERT ON reminder_logs BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+    assert!(toggle_reminder_at(&mut conn, &reminder.id, now()).is_err());
+    assert!(pause_all_reminders(&conn).is_err());
+    assert!(start_temp_dnd_at(&conn, 30, now()).is_err());
+    assert!(!all_reminders_paused(&conn));
+    assert!(setting_timestamp(&conn, TEMP_DND_UNTIL_KEY).is_none());
+    assert!(get_reminder_by_id(&conn, &reminder.id).unwrap().enabled);
+    assert!(crate::lifecycle::progress(&conn, "alert", now())
+        .unwrap()
+        .is_some());
+    conn.execute_batch("DROP TRIGGER reject_log").unwrap();
+    assert!(
+        !toggle_reminder_at(&mut conn, &reminder.id, now())
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM active_notifications", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let logs = collect_export_data(&conn).unwrap().logs;
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].action, "interrupted");
+}
+
+#[test]
+fn indexed_due_query_preserves_creation_and_insertion_order() {
+    let db = Database::in_memory();
+    let conn = db.connection().unwrap();
+    conn.execute_batch(
+        "INSERT INTO reminders (id,name,created_at,updated_at,enabled,next_trigger) VALUES
+        ('x','x','2','',1,'2027-01-01T02:00:00'),
+        ('a','a','2','',1,'2027-01-01T01:00:00'),
+        ('b','b','1','',1,'2027-01-01T02:00:00'),
+        ('z','z','0','',0,'2027-01-01T01:00:00'),
+        ('n','n','0','',1,NULL)",
+    )
+    .unwrap();
+    let due = read_scheduled_reminders(&conn, Some("2027-01-01T02:00:00")).unwrap();
+    assert_eq!(
+        due.into_iter().map(|r| r.id).collect::<Vec<_>>(),
+        ["b", "x", "a"]
+    );
+    assert_eq!(read_reminders(&conn).unwrap().len(), 5);
+}
+
+#[test]
+fn unknown_backup_setting_names_stay_out_of_error_messages() {
+    let db = initialized();
+    let mut data = collect_export_data(&db.connection().unwrap()).unwrap();
+    let key = "sensitive-setting";
+    data.settings.insert(key.into(), "1".into());
+    assert_eq!(
+        prepare_import_data(data.clone()).unwrap_err(),
+        crate::errors::code("invalidBackup")
+    );
+    data.settings.remove(key);
+    data.frontend_settings = Some(HashMap::from([(key.into(), serde_json::json!(true))]));
+    assert_eq!(
+        prepare_import_data(data).unwrap_err(),
+        crate::errors::code("invalidBackup")
+    );
+}

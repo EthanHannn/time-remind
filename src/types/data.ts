@@ -3,15 +3,6 @@ import type { MascotStyle } from '../utils/mascotStyles'
 import type { NotificationAppearance } from '../utils/notificationAppearance'
 import type { NotificationPaletteSetting } from '../utils/notificationPalette'
 import type { NotificationSoundPreset } from '../utils/notificationSound'
-import type { Reminder } from './reminder'
-
-export interface ReminderLog {
-  id: string
-  reminder_id: string
-  action: string
-  triggered_at: string
-  responded_at: string | null
-}
 
 export type ReminderMode = 'scientific' | 'focus'
 
@@ -29,15 +20,6 @@ export interface FrontendSettings {
   soundVolume?: number
 }
 
-export interface ExportData {
-  version: string
-  exported_at: string
-  reminders: Reminder[]
-  logs: ReminderLog[]
-  settings: Record<string, string>
-  frontend_settings?: FrontendSettings
-}
-
 export type ImportMode = 'replace' | 'merge'
 
 export interface ImportResult {
@@ -48,4 +30,5 @@ export interface ImportResult {
   settings_imported: number
   skipped_logs: number
   autostart_sync_failed: boolean
+  refresh_failed: boolean
 }
