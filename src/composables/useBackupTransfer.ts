@@ -30,10 +30,10 @@ export function useBackupTransfer({ settingsLoaded, loadFailed, flush, reload, n
     notify('')
     try {
       await flush()
-      const content = JSON.stringify(await exportData(), null, 2)
       const filePath = await save({ defaultPath: 'time-remind-backup.json', filters })
       if (!filePath)
         return
+      const content = JSON.stringify(await exportData())
       await writeTextFile(filePath, content)
       notify(t('settings.exportSuccess'))
     }

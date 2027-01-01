@@ -156,14 +156,7 @@ pub(crate) fn build_next_trigger_for_state_at(
 }
 
 pub(crate) fn all_reminders_paused(conn: &Connection) -> bool {
-    conn.query_row(
-        "SELECT value FROM settings WHERE key = ?1",
-        [ALL_REMINDERS_PAUSED_KEY],
-        |row| row.get::<_, String>(0),
-    )
-    .ok()
-    .and_then(|value| value.parse().ok())
-    .unwrap_or(false)
+    crate::settings::read_value(conn, ALL_REMINDERS_PAUSED_KEY).as_deref() == Some("true")
 }
 
 pub(crate) fn pause_all_reminders(conn: &Connection) -> Result<(), String> {
@@ -364,12 +357,9 @@ pub(crate) fn resume_all_reminders(conn: &Connection) -> Result<(), String> {
 }
 
 pub(crate) fn setting_timestamp(conn: &Connection, key: &str) -> Option<chrono::DateTime<Utc>> {
-    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-        row.get::<_, String>(0)
-    })
-    .ok()
-    .and_then(|value| NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S").ok())
-    .map(|timestamp| timestamp.and_utc())
+    crate::settings::read_value(conn, key)
+        .and_then(|value| NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S").ok())
+        .map(|timestamp| timestamp.and_utc())
 }
 
 // An overlapping pause that is still active owns compensation from its start.
@@ -807,7 +797,7 @@ fn create_import_backup(app: &AppHandle, conn: &Connection) -> Result<String, St
         Uuid::new_v4()
     ));
     let snapshot = collect_export_data(conn)?;
-    let snapshot_json = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
+    let snapshot_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
     validate_backup_content_size(&snapshot_json)?;
 
     std::fs::write(&backup_path, snapshot_json).map_err(|e| e.to_string())?;
@@ -824,12 +814,21 @@ pub fn get_reminders(db: State<'_, Database>) -> Result<Vec<Reminder>, String> {
 }
 
 fn read_reminders(conn: &Connection) -> Result<Vec<Reminder>, String> {
+    read_scheduled_reminders(conn, None)
+}
+
+pub(crate) fn read_scheduled_reminders(
+    conn: &Connection,
+    due_by: Option<&str>,
+) -> Result<Vec<Reminder>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields FROM reminders ORDER BY created_at")
+        .prepare_cached("SELECT id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields
+                         FROM reminders WHERE ?1 IS NULL OR (enabled = 1 AND next_trigger <= ?1)
+                         ORDER BY created_at")
         .map_err(|e| e.to_string())?;
 
     let reminders = stmt
-        .query_map([], |row| {
+        .query_map([due_by], |row| {
             Ok(Reminder {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -890,21 +889,23 @@ pub fn get_reminder_overview(
     db: State<'_, Database>,
     scheduler: State<'_, Scheduler>,
 ) -> Result<ReminderOverview, String> {
-    read_reminder_overview(&*db.connection()?, &scheduler)
+    let conn = db.connection()?;
+    read_reminder_overview(
+        &conn,
+        scheduler.overview_queue(),
+        Utc::now(),
+        crate::fullscreen::is_foreground_window_fullscreen,
+    )
 }
 
 pub(crate) fn read_reminder_overview(
     conn: &Connection,
-    scheduler: &Scheduler,
+    queue: crate::scheduler::QueueOverview,
+    now: DateTime<Utc>,
+    fullscreen: impl FnOnce() -> bool,
 ) -> Result<ReminderOverview, String> {
     let reminders = read_reminders(conn)?;
-    let runtime = read_runtime(
-        conn,
-        &reminders,
-        scheduler.overview_queue(),
-        Utc::now(),
-        crate::fullscreen::is_foreground_window_fullscreen(),
-    )?;
+    let runtime = read_runtime(conn, &reminders, queue, now, fullscreen)?;
     Ok(ReminderOverview { reminders, runtime })
 }
 
@@ -913,7 +914,7 @@ fn read_runtime(
     reminders: &[Reminder],
     queue: crate::scheduler::QueueOverview,
     now: chrono::DateTime<Utc>,
-    fullscreen: bool,
+    fullscreen: impl FnOnce() -> bool,
 ) -> Result<RuntimeSnapshot, String> {
     let manual = all_reminders_paused(conn);
     let system = setting_timestamp(conn, SYSTEM_PAUSED_AT_KEY).is_some();
@@ -931,9 +932,13 @@ fn read_runtime(
             until,
         })
     };
-    let reference = schedule_base(conn, now);
+    let reference = if paused {
+        schedule_base(conn, now)
+    } else {
+        now
+    };
     let mut deadlines = conn
-        .prepare(
+        .prepare_cached(
             "SELECT reminder_id, deadline FROM active_notifications WHERE started_at IS NOT NULL",
         )
         .map_err(|e| e.to_string())?;
@@ -2039,6 +2044,9 @@ fn import_reminders(
         "INSERT INTO reminders (id, name, reminder_type, icon, message, interval_minutes, break_duration_minutes, break_notification_enabled, action_enabled, action_title, action_message, action_duration_seconds, action_completion_mode, enabled, next_trigger, created_at, updated_at, template_fields) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
     };
 
+    let mut insert_reminder = conn
+        .prepare(reminder_insert_sql)
+        .map_err(|e| e.to_string())?;
     for reminder in reminders {
         let BreakSettings {
             break_duration_minutes,
@@ -2057,9 +2065,8 @@ fn import_reminders(
             reminder.action_message.clone(),
             reminder.action_duration_seconds,
         )?;
-        conn.execute(
-            reminder_insert_sql,
-            params![
+        insert_reminder
+            .execute(params![
                 &reminder.id,
                 &reminder.name,
                 &reminder.reminder_type,
@@ -2078,9 +2085,8 @@ fn import_reminders(
                 &reminder.created_at,
                 &reminder.updated_at,
                 serde_json::to_string(&crate::template::fields(reminder)).unwrap(),
-            ],
-        )
-        .map_err(|e| e.to_string())?;
+            ])
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -2316,7 +2322,7 @@ mod tests {
         let now = crate::settings::timestamp("2026-10-10T01:00:00").unwrap();
         conn.execute("INSERT INTO reminders (id,name,next_trigger,created_at,updated_at) VALUES ('one','One','2026-10-10T01:00:00','','')", []).unwrap();
         let reminders = read_reminders(&conn).unwrap();
-        let read = |queue| read_runtime(&conn, &reminders, queue, now, false).unwrap();
+        let read = |queue| read_runtime(&conn, &reminders, queue, now, || false).unwrap();
         let due = read(crate::scheduler::QueueOverview::default());
         assert_eq!(due.countdowns["one"], 0);
         assert_eq!(due.states["one"].state, "due");

@@ -3,7 +3,7 @@ import type { CreateReminderRequest, Reminder, ReminderRuntime, RuntimeSnapshot 
 import type { MascotStyle } from './utils/mascotStyles'
 import type { NotificationPaletteSetting } from './utils/notificationPalette'
 import { invoke } from '@tauri-apps/api/core'
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { createReminder, deleteReminder, toggleReminder, updateReminder } from './api/reminder'
 import AddReminderForm from './components/AddReminderForm.vue'
 import AppIcon from './components/AppIcon.vue'
@@ -12,7 +12,6 @@ import AppTitleBar from './components/AppTitleBar.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import ReminderCard from './components/ReminderCard.vue'
 import SettingsPage from './components/SettingsPage.vue'
-import StatsPage from './components/StatsPage.vue'
 import { useAppEvents } from './composables/useAppEvents'
 import { useReminderOverview } from './composables/useReminderOverview'
 import { useTheme } from './composables/useTheme'
@@ -20,14 +19,15 @@ import { loadLanguage, useI18n } from './i18n'
 import { getMascotAsset, mascotStyleOptions, normalizeMascotStyle } from './utils/mascotStyles'
 import { applyPalette, normalizeNotificationPalette, resolveNotificationPalette } from './utils/notificationPalette'
 
+const StatsPage = defineAsyncComponent(() => import('./components/StatsPage.vue'))
 const { applyTheme, themeRevision } = useTheme()
 
 const mascotStyle = shallowRef<MascotStyle>('classic')
 const notificationPalette = shallowRef<NotificationPaletteSetting>('auto')
-const countdowns = ref<Record<string, number>>({})
+const countdowns = shallowRef<Record<string, number>>({})
 const globallyPaused = ref(false)
-const runtimeStates = ref<Record<string, ReminderRuntime>>({})
-const suppression = ref<ReminderRuntime | null>(null)
+const runtimeStates = shallowRef<Record<string, ReminderRuntime>>({})
+const suppression = shallowRef<ReminderRuntime | null>(null)
 let runtimeRevision = 0
 const showAddForm = ref(false)
 const editingReminder = ref<Reminder | null>(null)
@@ -54,13 +54,13 @@ const enabledCount = computed(() => reminders.value.filter(item => item.enabled)
 const nextCountdownLabel = computed(() => {
   if (globallyPaused.value || suppression.value || !clock)
     return ''
-  const upcoming = reminders.value
-    .filter(item => item.enabled && typeof countdowns.value[item.id] === 'number')
-    .map(item => countdowns.value[item.id]!)
-    .filter(sec => Number.isFinite(sec) && sec > 0)
-  if (upcoming.length === 0)
-    return ''
-  return t('ui.nextUp', { time: clock(Math.min(...upcoming)) })
+  let next = Infinity
+  for (const reminder of reminders.value) {
+    const seconds = countdowns.value[reminder.id]
+    if (reminder.enabled && typeof seconds === 'number' && seconds > 0 && seconds < next)
+      next = seconds
+  }
+  return Number.isFinite(next) ? t('ui.nextUp', { time: clock(next) }) : ''
 })
 const globalStatus = computed(() => {
   if (globallyPaused.value)
@@ -117,9 +117,10 @@ async function initialize() {
     if (!eventsReady) {
       await appEvents.connect(listen => Promise.all([
         listen('reminders:changed', () => { void loadReminders() }),
+        listen('main:shown', () => { void loadReminders() }),
         listen<RuntimeSnapshot>('reminders:state', event => applyRuntime(event.payload)),
         listen<{ queue_revision: number }>('notification:queue-updated', event => onQueueUpdate(event.payload.queue_revision)),
-        listen('settings:changed', () => { void Promise.all([loadTheme(), loadLanguage()]) }),
+        listen('settings:changed', () => { void loadDisplaySettings() }),
         listen<string>('navigate', (event) => {
           if (event.payload === 'settings')
             showSettings.value = true
@@ -129,8 +130,7 @@ async function initialize() {
     }
     if (disposed)
       return
-    void loadTheme()
-    void loadLanguage()
+    void loadDisplaySettings()
     await loadReminders()
   }
   catch (error) {
@@ -160,24 +160,28 @@ function applyRuntime(snapshot: RuntimeSnapshot) {
   suppression.value = snapshot.suppression || null
 }
 
-async function loadTheme() {
+let settingsRequest = 0
+async function loadDisplaySettings() {
+  const request = ++settingsRequest
   const revision = themeRevision()
+  let settings: Record<string, string> | undefined
   try {
-    const settings = await invoke<Record<string, string>>('get_all_settings')
-    if (revision !== themeRevision())
-      return
+    settings = await invoke<Record<string, string>>('get_all_settings')
+  }
+  catch {
+    // 读取失败时，语言与外观各自回退到本地设置。
+  }
+  if (disposed || request !== settingsRequest)
+    return
+  void loadLanguage(settings ?? {})
+  if (revision !== themeRevision())
+    return
+  if (settings) {
     mascotStyle.value = normalizeMascotStyle(settings.mascot_style)
     notificationPalette.value = normalizeNotificationPalette(settings.notification_palette)
     applyPalette(resolveNotificationPalette(notificationPalette.value, mascotStyle.value))
-    if (settings.theme) {
-      applyTheme(settings.theme)
-      return
-    }
-    applyTheme('system')
+    applyTheme(settings.theme || 'system')
     return
-  }
-  catch {
-    // 忽略设置加载失败
   }
 
   const legacy = localStorage.getItem('app-settings')

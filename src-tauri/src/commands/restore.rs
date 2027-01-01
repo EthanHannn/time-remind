@@ -141,23 +141,21 @@ pub(super) fn apply(
         "INSERT INTO reminder_logs (id, reminder_id, action, triggered_at, responded_at) VALUES (?1, ?2, ?3, ?4, ?5)"
     };
 
+    let mut insert_log = tx.prepare(log_insert_sql).map_err(|e| e.to_string())?;
     for log in &data.logs {
         if !reminder_ids.contains(&log.reminder_id) {
             skipped_logs += 1;
             continue;
         }
 
-        let affected = tx
-            .execute(
-                log_insert_sql,
-                (
-                    &log.id,
-                    &log.reminder_id,
-                    &log.action,
-                    &log.triggered_at,
-                    &log.responded_at,
-                ),
-            )
+        let affected = insert_log
+            .execute((
+                &log.id,
+                &log.reminder_id,
+                &log.action,
+                &log.triggered_at,
+                &log.responded_at,
+            ))
             .map_err(|e| e.to_string())?;
 
         if affected > 0 {
@@ -167,6 +165,7 @@ pub(super) fn apply(
         }
     }
 
+    drop(insert_log);
     let mut settings_imported = 0;
     for (key, value) in &data.settings {
         // 合并保留本机运行状态。覆盖恢复手动暂停与临时免打扰，始终保留本机的系统锁定状态与启动标记。

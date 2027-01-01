@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { onMounted, onUnmounted, shallowRef } from 'vue'
 import { useI18n } from '../i18n'
@@ -52,7 +53,7 @@ async function toggleMaximizeWindow() {
 
 async function hideWindow() {
   try {
-    await appWindow.hide()
+    await invoke('hide_main_window')
   }
   catch {
     // 忽略隐藏窗口失败

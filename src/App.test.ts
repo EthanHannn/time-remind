@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createReminder, toggleReminder } from './api/reminder'
 import App from './App.vue'
 import AddReminderForm from './components/AddReminderForm.vue'
+import { loadLanguage } from './i18n'
 
 const mocks = vi.hoisted(() => ({
   overview: vi.fn(),
@@ -149,18 +151,53 @@ it('cleans up listeners and loading timers when unmounted during startup', async
   vi.mocked(listen).mockImplementationOnce(() => new Promise((resolve) => {
     resolveLate = resolve
   }))
-  for (let i = 0; i < 4; i++)
+  for (let i = 0; i < 5; i++)
     vi.mocked(listen).mockResolvedValueOnce(stopListener)
   const wrapper = render()
   await flushPromises()
   wrapper.unmount()
   await flushPromises()
-  expect(stopListener).toHaveBeenCalledTimes(4)
+  expect(stopListener).toHaveBeenCalledTimes(5)
   expect(vi.getTimerCount()).toBe(0)
   resolveLate(stopLateListener)
   await flushPromises()
   expect(stopLateListener).toHaveBeenCalledOnce()
   expect(mocks.overview).not.toHaveBeenCalled()
+})
+
+it('shares one settings read for language and appearance and discards older results', async () => {
+  let finish!: (value: unknown) => void
+  const latest = { language: 'zh-CN', theme: 'light' }
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((resolve) => {
+    finish = resolve
+  })).mockResolvedValueOnce(latest)
+  mocks.overview.mockResolvedValue(snapshot(false, 60))
+  const wrapper = render()
+  await flushPromises()
+  mocks.listeners['settings:changed']({})
+  await flushPromises()
+  finish({ language: 'en-US', theme: 'dark' })
+  await flushPromises()
+  expect(vi.mocked(invoke).mock.calls).toEqual([['get_all_settings'], ['get_all_settings']])
+  expect(loadLanguage).toHaveBeenCalledOnce()
+  expect(loadLanguage).toHaveBeenCalledWith(latest)
+  expect(document.documentElement.hasAttribute('data-theme')).toBe(false)
+  wrapper.unmount()
+})
+
+it('refreshes immediately on restore without replacing newer countdowns', async () => {
+  mocks.overview.mockResolvedValueOnce({ ...snapshot(false, 120), revision: 1 })
+  const wrapper = render()
+  await flushPromises()
+  mocks.overview.mockResolvedValueOnce({ ...snapshot(false, 60), revision: 2 })
+  mocks.listeners['main:shown']({})
+  await flushPromises()
+  expect(wrapper.get('.card').text()).toBe('false:60')
+  mocks.listeners['reminders:state']({ payload: { ...snapshot(false, 119), revision: 1 } })
+  await flushPromises()
+  expect(wrapper.get('.card').text()).toBe('false:60')
+  expect(mocks.overview).toHaveBeenCalledTimes(2)
+  wrapper.unmount()
 })
 
 it('guards repeated create requests and keeps a failed form available to retry', async () => {

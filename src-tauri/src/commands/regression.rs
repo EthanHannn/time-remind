@@ -135,6 +135,57 @@ fn legacy_retyped_eye_care_backup_is_repaired_and_merges_idempotently() {
 }
 
 #[test]
+fn merge_counts_conflicts_and_orphans_without_reusing_previous_log_values() {
+    let db = initialized();
+    let mut conn = db.conn.lock().unwrap();
+    completed(&conn, "default-rest");
+    let mut data = collect_export_data(&conn).unwrap();
+    data.logs[0].reminder_id = "default-drink".into();
+    data.logs.push(ReminderLog {
+        id: "orphan".into(),
+        reminder_id: "missing".into(),
+        ..data.logs[0].clone()
+    });
+    data.logs.push(ReminderLog {
+        id: "fresh".into(),
+        action: "timeout".into(),
+        responded_at: None,
+        ..data.logs[0].clone()
+    });
+    let (added, skipped, _) = restore::apply(&mut conn, &data, &ImportMode::Merge, now()).unwrap();
+    assert_eq!((added, skipped), (1, 2));
+    assert_eq!(history_owner(&conn), "default-rest");
+    let logs = collect_export_data(&conn).unwrap().logs;
+    assert_eq!(logs.len(), 2);
+    let fresh = logs.iter().find(|log| log.id == "fresh").unwrap();
+    assert_eq!(fresh.reminder_id, "default-drink");
+    assert_eq!(fresh.action, "timeout");
+    assert!(fresh.responded_at.is_none());
+}
+
+#[test]
+fn replace_rolls_back_earlier_log_writes_on_late_insert_failure() {
+    let db = initialized();
+    let mut conn = db.conn.lock().unwrap();
+    completed(&conn, "default-rest");
+    let mut data = collect_export_data(&conn).unwrap();
+    data.logs[0].id = "first".into();
+    data.logs.push(ReminderLog {
+        id: "second".into(),
+        ..data.logs[0].clone()
+    });
+    conn.execute_batch(
+        "CREATE TRIGGER reject_second BEFORE INSERT ON reminder_logs WHEN NEW.id = 'second'
+         BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+    )
+    .unwrap();
+    let error = restore::apply(&mut conn, &data, &ImportMode::Replace, now()).unwrap_err();
+    assert!(error.contains("disk full"));
+    assert_eq!(history_owner(&conn), "default-rest");
+    assert_eq!(collect_export_data(&conn).unwrap().logs.len(), 1);
+}
+
+#[test]
 fn merge_does_not_replace_locally_retyped_legacy_reminder() {
     let db = initialized();
     let mut conn = db.conn.lock().unwrap();

@@ -844,10 +844,42 @@ pub(crate) fn reminder_template_text(language: &str) -> ReminderTemplateText {
 
 fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
     let window = app.get_webview_window("main")?;
-    let _ = window.show();
+    window.show().ok()?;
     let _ = window.unminimize();
     let _ = window.set_focus();
+    set_main_visible(app, true);
     Some(window)
+}
+
+// 由窗口事件更新可见性，避免后台调度线程持锁等待原生窗口响应。
+#[derive(Default)]
+struct MainVisibility(std::sync::atomic::AtomicBool);
+
+impl MainVisibility {
+    fn visible(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn became_visible(&self, visible: bool) -> bool {
+        let previous = self.0.swap(visible, std::sync::atomic::Ordering::Relaxed);
+        visible && !previous
+    }
+}
+
+fn set_main_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
+    if app.state::<MainVisibility>().became_visible(visible) {
+        let _ = app.emit("main:shown", ());
+    }
+}
+
+#[tauri::command]
+fn hide_main_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err(errors::code("unavailable"));
+    }
+    window.hide().map_err(|error| error.to_string())?;
+    set_main_visible(window.app_handle(), false);
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1290,6 +1322,7 @@ pub fn run() {
     app_log::install_panic_hook();
 
     tauri::Builder::default()
+        .manage(MainVisibility::default())
         .manage(preview::PreviewState::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let is_autostart = args.iter().any(|arg| arg == "--autostart");
@@ -1344,7 +1377,8 @@ pub fn run() {
             let tray_language = current_ui_language(&db);
             app.manage(db);
 
-            // 启动定时器
+            // 首次调度前就能检查锁屏和唤醒状态。
+            app.manage(PowerMonitor::new(app.handle().clone()));
             let scheduler = Scheduler::new(app.handle().clone());
             app.manage(scheduler);
             let handle = app.handle().clone();
@@ -1354,8 +1388,6 @@ pub fn run() {
             });
 
             // 启动电源监听器
-            let power_monitor = PowerMonitor::new(app.handle().clone());
-            app.manage(power_monitor);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<PowerMonitor>();
@@ -1498,13 +1530,24 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                if window.hide().is_ok() && window.label() == "main" {
+                    set_main_visible(window.app_handle(), false);
+                }
             }
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)
+                if window.label() == "main" =>
+            {
+                let visible =
+                    window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+                set_main_visible(window.app_handle(), visible);
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            hide_main_window,
             preview::preview_notification,
             preview::get_notification_preview,
             commands::get_reminders,
@@ -1549,6 +1592,20 @@ mod tests {
     use super::should_use_xwayland_fallback;
     use super::{reconcile_schedule_for_boot, Database, LAST_BOOT_MARKER_KEY};
     use chrono::{Duration, NaiveDateTime, Utc};
+
+    #[test]
+    fn main_window_requests_one_refresh_per_restore() {
+        let state = super::MainVisibility::default();
+        assert!(!state.visible());
+        for _ in 0..3 {
+            assert!(state.became_visible(true));
+            assert!(state.visible());
+            assert!(!state.became_visible(true));
+            assert!(!state.became_visible(false));
+            assert!(!state.visible());
+            assert!(!state.became_visible(false));
+        }
+    }
 
     #[test]
     fn tray_updates_are_deduplicated_and_retry_failed_states() {

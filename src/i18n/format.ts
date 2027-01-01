@@ -1,11 +1,34 @@
 import type { Language } from './messages'
 
+// 仅复用固定格式，调用方自定义的百分比等选项不进入常驻缓存。
+const numberStyles = {
+  decimal: {},
+  clock: { useGrouping: false, minimumIntegerDigits: 1 },
+  padded: { useGrouping: false, minimumIntegerDigits: 2 },
+  minute: { style: 'unit', unit: 'minute', unitDisplay: 'long' },
+  second: { style: 'unit', unit: 'second', unitDisplay: 'long' },
+  day: { style: 'unit', unit: 'day', unitDisplay: 'long' },
+} satisfies Record<string, Intl.NumberFormatOptions>
+const numberFormats = new Map<string, Intl.NumberFormat>()
+const pluralRules = new Map<Language, Intl.PluralRules>()
+
+function numberFormat(language: Language, style: keyof typeof numberStyles) {
+  const key = `${language}:${style}`
+  let formatter = numberFormats.get(key)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(language, numberStyles[style])
+    numberFormats.set(key, formatter)
+  }
+  return formatter
+}
+
 export function formatNumber(language: Language, value: number, options?: Intl.NumberFormatOptions) {
-  return new Intl.NumberFormat(language, options).format(value)
+  const formatter = options ? new Intl.NumberFormat(language, options) : numberFormat(language, 'decimal')
+  return formatter.format(value)
 }
 
 export function formatUnit(language: Language, value: number, unit: 'minute' | 'second' | 'day') {
-  return formatNumber(language, value, { style: 'unit', unit, unitDisplay: 'long' })
+  return numberFormat(language, unit).format(value)
 }
 
 export function formatClock(language: Language, seconds: number, paddedMinutes = false) {
@@ -13,10 +36,9 @@ export function formatClock(language: Language, seconds: number, paddedMinutes =
   const parts = safe >= 3600 && !paddedMinutes
     ? [Math.floor(safe / 3600), Math.floor(safe / 60) % 60, safe % 60]
     : [Math.floor(safe / 60), safe % 60]
-  return parts.map((part, index) => formatNumber(language, part, {
-    useGrouping: false,
-    minimumIntegerDigits: index > 0 || paddedMinutes ? 2 : 1,
-  })).join(':')
+  return parts.map((part, index) =>
+    numberFormat(language, index > 0 || paddedMinutes ? 'padded' : 'clock').format(part),
+  ).join(':')
 }
 
 type PluralForms = Partial<Record<Intl.LDMLPluralRule, string>>
@@ -51,5 +73,12 @@ export function pluralMessage(language: Language, key: string, params: Record<st
   if (!table || typeof value !== 'number')
     return undefined
   const forms = table[language]
-  return forms?.[new Intl.PluralRules(language).select(value)] ?? forms?.other
+  if (!forms)
+    return undefined
+  let rules = pluralRules.get(language)
+  if (!rules) {
+    rules = new Intl.PluralRules(language)
+    pluralRules.set(language, rules)
+  }
+  return forms[rules.select(value)] ?? forms.other
 }

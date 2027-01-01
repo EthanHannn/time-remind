@@ -49,15 +49,23 @@ pub fn get_daily_stats(db: State<'_, Database>) -> Result<Vec<ReminderStat>, Str
 fn read_daily_stats(conn: &Connection, today: NaiveDate) -> Result<Vec<ReminderStat>, String> {
     let (start_utc, end_utc) = local_day_bounds_utc(today)?;
 
+    // 先按响应时间索引截取当天的日志，再关联全部提醒，保留停用和无记录的提醒。
     let mut stmt = conn
         .prepare(
-            "SELECT r.id, r.name, r.icon, r.reminder_type,
-                    COUNT(CASE WHEN l.action = 'completed' THEN 1 END) as completed_count,
-                    COUNT(CASE WHEN l.action IN ('completed', 'skipped', 'timeout', 'interrupted') THEN 1 END) as total_count,
-                    COUNT(CASE WHEN l.action = 'postponed' THEN 1 END) as postponed_count
-              FROM reminders r
-             LEFT JOIN reminder_logs l ON r.id = l.reminder_id AND COALESCE(l.responded_at, l.triggered_at) >= ?1 AND COALESCE(l.responded_at, l.triggered_at) < ?2
-              GROUP BY r.id",
+            "WITH daily AS (
+                 SELECT reminder_id,
+                        COUNT(CASE WHEN action = 'completed' THEN 1 END) AS completed_count,
+                        COUNT(CASE WHEN action IN ('completed', 'skipped', 'timeout', 'interrupted') THEN 1 END) AS total_count,
+                        COUNT(CASE WHEN action = 'postponed' THEN 1 END) AS postponed_count
+                 FROM reminder_logs
+                 WHERE COALESCE(responded_at, triggered_at) >= ?1
+                   AND COALESCE(responded_at, triggered_at) < ?2
+                 GROUP BY reminder_id
+             )
+             SELECT r.id, r.name, r.icon, r.reminder_type,
+                    COALESCE(d.completed_count, 0), COALESCE(d.total_count, 0), COALESCE(d.postponed_count, 0)
+             FROM reminders r LEFT JOIN daily d ON r.id = d.reminder_id
+             ORDER BY r.id",
         )
         .map_err(|e| e.to_string())?;
 
@@ -314,6 +322,42 @@ fn read_streak_stats(conn: &Connection, today: NaiveDate) -> Result<Vec<StreakIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daily_totals_keep_empty_reminders_and_exclude_the_next_midnight() {
+        let db = Database::in_memory();
+        let conn = db.conn.lock().unwrap();
+        let today = Local::now().date_naive();
+        let (start, end) = local_day_bounds_utc(today).unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, name, enabled, created_at, updated_at)
+             VALUES ('c','C',1,'',''), ('b','B',0,'',''), ('a','A',1,'','')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminder_logs VALUES
+             ('1','a','completed',?1,NULL), ('2','a','postponed',?1,?1),
+             ('3','b','skipped',?1,NULL), ('4','b','timeout',?1,?1),
+             ('5','b','interrupted',?1,?1), ('6','b','completed',?1,?2)",
+            [&start, &end],
+        )
+        .unwrap();
+        let daily = read_daily_stats(&conn, today).unwrap();
+        let counts: Vec<_> = daily
+            .iter()
+            .map(|s| {
+                (
+                    s.reminder_id.as_str(),
+                    s.completed_count,
+                    s.total_count,
+                    s.postponed_count,
+                )
+            })
+            .collect();
+        assert_eq!(counts, [("a", 1, 1, 1), ("b", 0, 3, 0), ("c", 0, 0, 0)]);
+    }
+
     #[test]
     fn statistics_keep_disabled_history_and_count_final_outcomes_on_response_day() {
         let db = Database::in_memory();

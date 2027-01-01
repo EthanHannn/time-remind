@@ -2,7 +2,7 @@
 import type { MascotStyle } from '../utils/mascotStyles'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef } from 'vue'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useI18n } from '../i18n'
 import { getMascotAsset } from '../utils/mascotStyles'
@@ -10,6 +10,7 @@ import { getLocalizedReminderVisual } from '../utils/reminderVisuals'
 import AppIcon from './AppIcon.vue'
 import CompletionDoughnut from './charts/CompletionDoughnut.vue'
 import TrendChart from './charts/TrendChart.vue'
+import '../utils/chartSetup'
 
 const props = withDefaults(defineProps<{
   mascotStyle?: MascotStyle
@@ -47,12 +48,13 @@ interface StreakInfo {
   max_streak: number
 }
 
-const dailyStats = ref<ReminderStat[]>([])
-const trendStats = ref<TrendStat[]>([])
-const streakStats = ref<StreakInfo[]>([])
-const selectedDays = ref(7)
-const loading = ref(true)
-const error = ref('')
+const dailyStats = shallowRef<ReminderStat[]>([])
+const trendStats = shallowRef<TrendStat[]>([])
+const streakStats = shallowRef<StreakInfo[]>([])
+const selectedDays = shallowRef(7)
+const loading = shallowRef(true)
+const error = shallowRef('')
+let snapshotDay: string | undefined
 let requestId = 0
 let disposed = false
 let unlisten: (() => void) | undefined
@@ -82,17 +84,34 @@ onUnmounted(() => {
   unlisten?.()
 })
 
-async function loadStats() {
+async function loadStats(scope: 'all' | 'trend' = 'all'): Promise<void> {
+  if (disposed)
+    return
   const request = ++requestId
+  const days = selectedDays.value
+  const today = new Date().toDateString()
+  if (scope === 'all')
+    snapshotDay = undefined
   loading.value = true
   try {
-    const snapshot = await invoke<{ daily: ReminderStat[], trend: TrendStat[], streaks: StreakInfo[] }>('get_statistics', { days: selectedDays.value })
+    const snapshot = scope === 'all'
+      ? await invoke<{ daily: ReminderStat[], trend: TrendStat[], streaks: StreakInfo[] }>('get_statistics', { days })
+      : undefined
+    const trend = snapshot ? snapshot.trend : await invoke<TrendStat[]>('get_trend_stats', { days })
     if (request !== requestId)
       return
-    dailyStats.value = snapshot.daily
-    trendStats.value = snapshot.trend
-    streakStats.value = snapshot.streaks
+    // 本地日界可能落在请求期间，今日统计和趋势必须属于同一天。
+    if (today !== new Date().toDateString())
+      return loadStats()
+    if (snapshot) {
+      dailyStats.value = snapshot.daily
+      streakStats.value = snapshot.streaks
+      snapshotDay = today
+    }
     error.value = ''
+    if (days !== selectedDays.value)
+      return loadStats('trend')
+    trendStats.value = trend
   }
   catch (err) {
     if (request === requestId)
@@ -104,9 +123,15 @@ async function loadStats() {
   }
 }
 
-async function changeDays(days: number) {
+function changeDays(days: number) {
+  const sameDay = snapshotDay === new Date().toDateString()
+  if (days === selectedDays.value && sameDay && !error.value)
+    return
   selectedDays.value = days
-  await loadStats()
+  // 完整快照返回后再补读最新区间，切换天数不能覆盖正在刷新的今日统计。
+  if (loading.value && !snapshotDay)
+    return
+  void loadStats(sameDay && !error.value ? 'trend' : 'all')
 }
 
 function getCompletionRate(completed: number, total: number): number {
@@ -150,7 +175,7 @@ function getTypeCssVars(type: string) {
       <div class="stats-content">
         <p v-if="error" class="stats-feedback stats-feedback-error" role="alert">
           <span>{{ error }}</span>
-          <button class="stats-retry-button" type="button" @click="loadStats">
+          <button class="stats-retry-button" type="button" @click="loadStats()">
             {{ t('feedback.retry') }}
           </button>
         </p>

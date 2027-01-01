@@ -3,6 +3,14 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDateTime, NaiveTime, Utc};
 use rusqlite::Connection;
 
+// 常驻调度复用已编译的语句，每次仍从当前事务读取最新设置。
+pub(crate) fn read_value(conn: &Connection, key: &str) -> Option<String> {
+    conn.prepare_cached("SELECT value FROM settings WHERE key = ?1")
+        .ok()?
+        .query_row([key], |row| row.get(0))
+        .ok()
+}
+
 pub fn timestamp(value: &str) -> Result<DateTime<Utc>, String> {
     NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
         .map(|date| date.and_utc())

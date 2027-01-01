@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveTime, Utc};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
@@ -352,7 +352,6 @@ pub fn get_current_notification(
 /// 免打扰配置
 #[derive(Debug, Clone)]
 struct DndConfig {
-    enabled: bool,
     start: NaiveTime,
     end: NaiveTime,
 }
@@ -365,53 +364,24 @@ struct DndDecision {
 }
 
 /// 从数据库读取免打扰配置
-fn get_dnd_config_from_db(conn: &Connection) -> DndConfig {
-    let enabled: bool = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'dnd_enabled'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(false);
-
-    let start_str: String = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'dnd_start'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-        .unwrap_or_else(|| "22:00".to_string());
-
-    let end_str: String = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'dnd_end'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-        .unwrap_or_else(|| "08:00".to_string());
-
-    let start = NaiveTime::parse_from_str(&start_str, "%H:%M")
-        .unwrap_or_else(|_| NaiveTime::from_hms_opt(22, 0, 0).unwrap());
-    let end = NaiveTime::parse_from_str(&end_str, "%H:%M")
-        .unwrap_or_else(|_| NaiveTime::from_hms_opt(8, 0, 0).unwrap());
-
-    DndConfig {
-        enabled,
-        start,
-        end,
+fn get_dnd_config_from_db(conn: &Connection) -> Option<DndConfig> {
+    if crate::settings::read_value(conn, "dnd_enabled").as_deref() != Some("true") {
+        return None;
     }
+
+    let time = |key, default_hour| {
+        crate::settings::read_value(conn, key)
+            .and_then(|value| NaiveTime::parse_from_str(&value, "%H:%M").ok())
+            .unwrap_or_else(|| NaiveTime::from_hms_opt(default_hour, 0, 0).unwrap())
+    };
+    Some(DndConfig {
+        start: time("dnd_start", 22),
+        end: time("dnd_end", 8),
+    })
 }
 
 /// 检查当前是否在免打扰时间段内
 fn is_in_dnd_period(config: &DndConfig, now: DateTime<Utc>) -> bool {
-    if !config.enabled {
-        return false;
-    }
-
     let now = now.with_timezone(&Local).time();
 
     if config.start <= config.end {
@@ -442,46 +412,25 @@ fn next_dnd_end_utc(config: &DndConfig, now: DateTime<Utc>) -> DateTime<Utc> {
     }
 }
 
-/// 读取临时免打扰到期时间
-fn get_temp_dnd_until(conn: &Connection) -> Option<DateTime<Utc>> {
-    let until_str: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'temp_dnd_until'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .ok();
-
-    until_str
-        .and_then(|s| NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
-        .map(|timestamp| timestamp.and_utc())
-}
-
 fn is_fullscreen_detection_enabled(conn: &Connection) -> bool {
-    conn.query_row(
-        "SELECT value FROM settings WHERE key = 'fullscreen_detection_enabled'",
-        [],
-        |row| row.get::<_, String>(0),
-    )
-    .ok()
-    .and_then(|value| value.parse().ok())
-    .unwrap_or(true)
+    crate::settings::read_value(conn, "fullscreen_detection_enabled").as_deref() != Some("false")
 }
 
 fn resolve_dnd_decision(
     conn: &Connection,
     now: DateTime<Utc>,
-    fullscreen: bool,
+    fullscreen: impl FnOnce() -> bool,
 ) -> Option<DndDecision> {
-    let dnd_config = get_dnd_config_from_db(conn);
-    if is_in_dnd_period(&dnd_config, now) {
+    if let Some(dnd_config) =
+        get_dnd_config_from_db(conn).filter(|config| is_in_dnd_period(config, now))
+    {
         return Some(DndDecision {
             next_trigger: next_dnd_end_utc(&dnd_config, now),
             reason: "scheduled",
         });
     }
 
-    if let Some(temp_until) = get_temp_dnd_until(conn) {
+    if let Some(temp_until) = crate::commands::setting_timestamp(conn, "temp_dnd_until") {
         if temp_until > now {
             return Some(DndDecision {
                 next_trigger: temp_until,
@@ -490,7 +439,7 @@ fn resolve_dnd_decision(
         }
     }
 
-    if is_fullscreen_detection_enabled(conn) && fullscreen {
+    if is_fullscreen_detection_enabled(conn) && fullscreen() {
         return Some(DndDecision {
             next_trigger: now + ChronoDuration::minutes(5),
             reason: "fullscreen",
@@ -503,7 +452,7 @@ fn resolve_dnd_decision(
 pub(crate) fn dnd_status(
     conn: &Connection,
     now: DateTime<Utc>,
-    fullscreen: bool,
+    fullscreen: impl FnOnce() -> bool,
 ) -> Option<(&'static str, Option<String>)> {
     resolve_dnd_decision(conn, now, fullscreen).map(|decision| {
         (
@@ -528,11 +477,53 @@ fn notifications_suppressed(
     conn: &Connection,
     now: DateTime<Utc>,
     system_paused: bool,
-    fullscreen: bool,
+    fullscreen: impl FnOnce() -> bool,
 ) -> bool {
     crate::commands::all_reminders_paused(conn)
         || system_paused
         || resolve_dnd_decision(conn, now, fullscreen).is_some()
+}
+
+struct SchedulerTick {
+    reminders: Vec<Reminder>,
+    runtime: Option<crate::commands::RuntimeSnapshot>,
+    paused: bool,
+    suppressed: bool,
+}
+
+fn read_tick(
+    conn: &Connection,
+    visible_queue: Option<QueueOverview>,
+    now: DateTime<Utc>,
+    fullscreen: impl FnOnce() -> bool,
+) -> Result<SchedulerTick, String> {
+    if let Some(queue) = visible_queue {
+        let overview = crate::commands::read_reminder_overview(conn, queue, now, fullscreen)?;
+        return Ok(SchedulerTick {
+            paused: overview.runtime.all_paused,
+            suppressed: overview.runtime.suppression.is_some(),
+            reminders: overview.reminders,
+            runtime: Some(overview.runtime),
+        });
+    }
+
+    // 隐藏时不构建界面快照。勿扰仍须处理到期项，以便入队时按原规则顺延。
+    let paused = crate::commands::all_reminders_paused(conn)
+        || crate::commands::setting_timestamp(conn, crate::commands::SYSTEM_PAUSED_AT_KEY)
+            .is_some();
+    let suppressed = paused || resolve_dnd_decision(conn, now, fullscreen).is_some();
+    let reminders = if paused {
+        Vec::new()
+    } else {
+        let cutoff = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+        crate::commands::read_scheduled_reminders(conn, Some(&cutoff))?
+    };
+    Ok(SchedulerTick {
+        reminders,
+        runtime: None,
+        paused,
+        suppressed,
+    })
 }
 
 fn reminder_is_due(conn: &Connection, id: &str, now: DateTime<Utc>) -> bool {
@@ -712,8 +703,7 @@ impl Scheduler {
             self.clear_active(&data.reminder_id);
             return Ok(());
         }
-        if let Some(decision) = resolve_dnd_decision(&conn, now, is_foreground_window_fullscreen())
-        {
+        if let Some(decision) = resolve_dnd_decision(&conn, now, is_foreground_window_fullscreen) {
             self.clear_active(&data.reminder_id);
             conn.execute(
                 "UPDATE reminders SET next_trigger = ?1 WHERE id = ?2",
@@ -851,7 +841,7 @@ impl Scheduler {
             &conn,
             Utc::now(),
             system_paused,
-            is_foreground_window_fullscreen(),
+            is_foreground_window_fullscreen,
         ) {
             return;
         }
@@ -956,7 +946,7 @@ impl Scheduler {
         let suppressed = crate::commands::all_reminders_paused(conn)
             || crate::commands::setting_timestamp(conn, crate::commands::SYSTEM_PAUSED_AT_KEY)
                 .is_some()
-            || resolve_dnd_decision(conn, Utc::now(), is_foreground_window_fullscreen()).is_some();
+            || resolve_dnd_decision(conn, Utc::now(), is_foreground_window_fullscreen).is_some();
         self.set_tray_state(suppressed);
     }
 
@@ -1139,20 +1129,28 @@ impl Scheduler {
             if scheduler.refresh_power().is_err() {
                 continue;
             }
-            // 本轮的运行状态、托盘和到期检查共用一次查询。入队和原生窗口派发时再核实。
+            // 入队和派发时仍会复核电源、勿扰与到期时间。
             let db = app.state::<Database>();
-            let overview = db
-                .connection()
-                .and_then(|conn| crate::commands::read_reminder_overview(&conn, &scheduler));
-            let reminders = match overview {
-                Ok(overview) => {
+            let visibility = app.state::<crate::MainVisibility>();
+            let tick = db.connection().and_then(|conn| {
+                read_tick(
+                    &conn,
+                    visibility.visible().then(|| scheduler.overview_queue()),
+                    Utc::now(),
+                    is_foreground_window_fullscreen,
+                )
+            });
+            let reminders = match tick {
+                Ok(tick) => {
                     read_failed = false;
-                    let _ = app.emit("reminders:state", &overview.runtime);
-                    scheduler.set_tray_state(overview.runtime.suppression.is_some());
-                    if overview.runtime.all_paused {
+                    if let Some(runtime) = tick.runtime {
+                        let _ = app.emit("reminders:state", &runtime);
+                    }
+                    scheduler.set_tray_state(tick.suppressed);
+                    if tick.paused {
                         continue;
                     }
-                    overview.reminders
+                    tick.reminders
                 }
                 Err(error) => {
                     if !read_failed {
@@ -1292,6 +1290,80 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_ticks_only_load_due_reminders_and_restore_the_complete_overview() {
+        let db = Database::in_memory();
+        let conn = db.connection().unwrap();
+        conn.execute_batch(
+            "INSERT INTO reminders (id, name, enabled, next_trigger, created_at, updated_at) VALUES
+               ('later', '稍后', 1, '2027-01-01T01:02:00', '3', ''),
+               ('off', '停用', 0, '2027-01-01T00:00:00', '4', ''),
+               ('second', '第二个', 1, '2027-01-01T01:01:00', '2', ''),
+               ('first', '第一个', 1, '2027-01-01T01:01:00', '1', '')",
+        )
+        .unwrap();
+        let start = crate::settings::timestamp("2027-01-01T01:00:00").unwrap();
+        for i in 0..60 {
+            let tick =
+                read_tick(&conn, None, start + ChronoDuration::seconds(i), || false).unwrap();
+            assert!(tick.runtime.is_none() && tick.reminders.is_empty());
+            assert!(!tick.paused && !tick.suppressed);
+        }
+        let now = start + ChronoDuration::minutes(1);
+        let due = read_tick(&conn, None, now, || true).unwrap();
+        assert!(due.suppressed && !due.paused && due.runtime.is_none());
+        assert_eq!(
+            due.reminders
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        let visible = read_tick(&conn, Some(QueueOverview::default()), now, || false).unwrap();
+        assert!(visible.runtime.is_some());
+        assert_eq!(visible.reminders.len(), 4);
+    }
+
+    #[test]
+    fn paused_ticks_skip_dispatch_and_dnd_ticks_keep_due_items_without_probing_fullscreen() {
+        let db = Database::in_memory();
+        let conn = db.connection().unwrap();
+        let now = crate::settings::timestamp("2027-01-01T01:00:00").unwrap();
+        let unexpected = || panic!("已有抑制条件或已关闭全屏检测");
+        conn.execute_batch(
+            "INSERT INTO reminders (id, name, next_trigger, created_at, updated_at)
+             VALUES ('due', '到期', '2027-01-01T01:00:00', '', '');
+             INSERT INTO settings VALUES ('system_paused_at','2027-01-01T00:59:00'),
+                                         ('temp_dnd_until','2027-01-01T01:30:00')",
+        )
+        .unwrap();
+        let paused = read_tick(&conn, None, now, unexpected).unwrap();
+        assert!(paused.paused && paused.suppressed && paused.reminders.is_empty());
+        conn.execute("DELETE FROM settings WHERE key = 'system_paused_at'", [])
+            .unwrap();
+        let muted = read_tick(&conn, None, now, unexpected).unwrap();
+        assert!(muted.suppressed && !muted.paused);
+        assert_eq!(muted.reminders.len(), 1);
+        conn.execute_batch(
+            "DELETE FROM settings;
+             INSERT INTO settings VALUES ('fullscreen_detection_enabled','false')",
+        )
+        .unwrap();
+        for queue in [None, Some(QueueOverview::default())] {
+            assert!(!read_tick(&conn, queue, now, unexpected).unwrap().suppressed);
+        }
+        conn.execute("UPDATE settings SET value = 'true'", [])
+            .unwrap();
+        let mut probes = 0;
+        let tick = read_tick(&conn, None, now, || {
+            probes += 1;
+            true
+        })
+        .unwrap();
+        assert!(tick.suppressed);
+        assert_eq!(probes, 1);
+    }
 
     #[test]
     fn idle_queue_emits_nothing_and_each_change_is_sent_once() {
@@ -1501,13 +1573,13 @@ mod tests {
         let db = Database::in_memory();
         let conn = db.conn.lock().unwrap();
         let now = Utc::now();
-        assert!(!notifications_suppressed(&conn, now, false, false));
-        assert!(notifications_suppressed(&conn, now, false, true));
-        assert!(notifications_suppressed(&conn, now, true, false));
+        assert!(!notifications_suppressed(&conn, now, false, || false));
+        assert!(notifications_suppressed(&conn, now, false, || true));
+        assert!(notifications_suppressed(&conn, now, true, || false));
         // Leaving fullscreen permits the queued reminder on the next tick.
-        assert!(!notifications_suppressed(&conn, now, false, false));
+        assert!(!notifications_suppressed(&conn, now, false, || false));
         conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('fullscreen_detection_enabled', 'false')", []).unwrap();
-        assert!(!notifications_suppressed(&conn, now, false, true));
+        assert!(!notifications_suppressed(&conn, now, false, || true));
     }
 
     #[test]
@@ -1516,7 +1588,9 @@ mod tests {
         let conn = db.conn.lock().unwrap();
         let now = Utc::now();
         crate::commands::pause_all_reminders(&conn).unwrap();
-        assert!(notifications_suppressed(&conn, now, false, false));
+        assert!(notifications_suppressed(&conn, now, false, || panic!(
+            "手动暂停时不应探测全屏"
+        )));
         crate::commands::resume_all_reminders(&conn).unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('temp_dnd_until', ?1)",
@@ -1525,12 +1599,12 @@ mod tests {
                 .to_string()],
         )
         .unwrap();
-        assert!(notifications_suppressed(&conn, now, false, false));
+        assert!(notifications_suppressed(&conn, now, false, || false));
         assert!(!notifications_suppressed(
             &conn,
             now + ChronoDuration::minutes(31),
             false,
-            false
+            || false
         ));
         conn.execute("DELETE FROM settings WHERE key = 'temp_dnd_until'", [])
             .unwrap();
@@ -1551,7 +1625,9 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(notifications_suppressed(&conn, now, false, false));
+        assert!(notifications_suppressed(&conn, now, false, || panic!(
+            "定时勿扰时不应探测全屏"
+        )));
     }
 
     #[test]

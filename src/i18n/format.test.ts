@@ -5,7 +5,10 @@ import { loadLanguage, useI18n } from './index'
 import { languageOptions, messages } from './messages'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 describe('localized values and feedback', () => {
   it('uses English singulars and Russian and Arabic plural categories', async () => {
@@ -33,6 +36,27 @@ describe('localized values and feedback', () => {
     const digits = new Intl.NumberFormat('ar', { minimumIntegerDigits: 2, useGrouping: false })
     expect(formatClock('ar', 65, true)).toBe(`${digits.format(1)}:${digits.format(5)}`)
     expect(formatNumber('ar', 0.75, { style: 'percent' })).toBe(new Intl.NumberFormat('ar', { style: 'percent' }).format(0.75))
+  })
+
+  it('reuses clock and unit formats without mixing languages or custom options', () => {
+    let created = 0
+    const NumberFormat = new Proxy(Intl.NumberFormat, {
+      construct(target, args) {
+        created++
+        return Reflect.construct(target, args)
+      },
+    })
+    vi.stubGlobal('Intl', Object.assign(Object.create(Intl), { NumberFormat }))
+    for (let seconds = 60; seconds > 0; seconds--) {
+      formatClock('fr-FR', seconds)
+      formatUnit('fr-FR', 5, 'minute')
+      formatNumber('fr-FR', 3)
+    }
+    expect(created).toBeLessThanOrEqual(4)
+    expect(formatClock('fr-FR', 3600)).toBe('1:00:00')
+    expect(formatClock('ar', 65)).toBe(`${new Intl.NumberFormat('ar').format(1)}:${new Intl.NumberFormat('ar', { minimumIntegerDigits: 2 }).format(5)}`)
+    expect(formatNumber('fr-FR', 0.5, { style: 'percent' })).toBe(new Intl.NumberFormat('fr-FR', { style: 'percent' }).format(0.5))
+    expect(formatNumber('fr-FR', 0.5)).toBe('0,5')
   })
 
   it('localizes structured errors and import counts for every language without leaking raw errors', async () => {
