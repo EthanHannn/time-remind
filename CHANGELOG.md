@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.17 Beta - 2027-01-02
+
+### Fixed
+
+- Pausing, resuming and restarting now save schedule changes together. Retrying a failed resume no longer shifts reminders twice.
+- Statistics refresh across midnight and after waking. A failed or timed-out request can be retried without reopening the page.
+- Import results distinguish a successful restore from a preference sync or display refresh that still needs attention.
+
+### Improved
+
+- Hidden windows skip per-second display updates while reminders keep running. The scheduler uses an index to find due reminders and batches refreshes during Do Not Disturb.
+- Daily statistics read a smaller date range. Trend charts load on demand.
+
+### Security
+
+- Backup transfers use native file selection from the main window. Exports and recovery snapshots replace the destination only after the new file has been written successfully.
+- Each window has a narrower set of permissions. Notification text and preview settings are read through window-specific commands.
+- Updated the bundled SQLite library, JSON parser and frontend dependencies.
+
 ## 0.1.16 Beta - 2026-12-26
 
 ### Fixed
